@@ -8,6 +8,7 @@ import 'chessground/assets/chessground.cburnett.css';
 import '../chesscom-theme.css';
 import { RATING_META } from '../analysis/classify';
 import type { MoveRating } from '../types';
+import { BoardFrame } from './BoardFrame';
 
 export interface BoardBadge {
   key: string;
@@ -66,7 +67,7 @@ export function ChessBoard({
       fen,
       orientation,
       viewOnly: !enableBoardInput,
-      coordinates: true,
+      coordinates: false,
       animation: { enabled: true, duration: 180 },
       highlight: { lastMove: true, check: true },
       movable: {
@@ -174,60 +175,62 @@ export function ChessBoard({
   const badgeMeta = badge ? RATING_META[badge.rating] : null;
 
   return (
-    <div className="board-shell">
-      <div ref={containerRef} className="cg-wrap board-canvas" />
-      {badge && badgeMeta && (
-        <div
-          key={badge.key}
-          className="board-rating-toast"
-          style={{
-            backgroundColor: '#121620',
-            borderColor: badgeMeta.border,
-            boxShadow: `0 12px 32px rgba(0,0,0,0.55), 0 0 20px ${badgeMeta.bg}`,
-          }}
-        >
-          <span
-            className="board-rating-symbol"
-            style={{ backgroundColor: badgeMeta.color, color: '#0b0e14' }}
+    <BoardFrame orientation={orientation}>
+      <div className="board-shell">
+        <div ref={containerRef} className="cg-wrap board-canvas" />
+        {badge && badgeMeta && (
+          <div
+            key={badge.key}
+            className="board-rating-toast"
+            style={{
+              backgroundColor: '#121620',
+              borderColor: badgeMeta.border,
+              boxShadow: `0 12px 32px rgba(0,0,0,0.55), 0 0 20px ${badgeMeta.bg}`,
+            }}
           >
-            {badgeMeta.symbol}
-          </span>
-          <div className="board-rating-text">
-            <span className="board-rating-label" style={{ color: badgeMeta.color }}>
-              {badgeMeta.label} {badgeMeta.symbol}
+            <span
+              className="board-rating-symbol"
+              style={{ backgroundColor: badgeMeta.color, color: '#0b0e14' }}
+            >
+              {badgeMeta.symbol}
             </span>
-            {badge.san && <span className="board-rating-san">{badge.san}</span>}
-          </div>
-        </div>
-      )}
-
-      {pendingPromotion && onSelectPromotion && (
-        <div className="promo-overlay">
-          <div className="promo-card">
-            <span className="promo-title">Promote to:</span>
-            <div className="promo-options">
-              {(
-                [
-                  ['q', 'Queen', '♕'],
-                  ['r', 'Rook', '♖'],
-                  ['b', 'Bishop', '♗'],
-                  ['n', 'Knight', '♘'],
-                ] as const
-              ).map(([code, label, icon]) => (
-                <button
-                  key={code}
-                  type="button"
-                  className="promo-btn"
-                  onClick={() => onSelectPromotion(code)}
-                >
-                  <span className="promo-glyph">{icon}</span>
-                  <span>{label}</span>
-                </button>
-              ))}
+            <div className="board-rating-text">
+              <span className="board-rating-label" style={{ color: badgeMeta.color }}>
+                {badgeMeta.label} {badgeMeta.symbol}
+              </span>
+              {badge.san && <span className="board-rating-san">{badge.san}</span>}
             </div>
           </div>
-        </div>
-      )}
-    </div>
+        )}
+
+        {pendingPromotion && onSelectPromotion && (
+          <div className="promo-overlay">
+            <div className="promo-card">
+              <span className="promo-title">Promote to:</span>
+              <div className="promo-options">
+                {(
+                  [
+                    ['q', 'Queen', '♕'],
+                    ['r', 'Rook', '♖'],
+                    ['b', 'Bishop', '♗'],
+                    ['n', 'Knight', '♘'],
+                  ] as const
+                ).map(([code, label, icon]) => (
+                  <button
+                    key={code}
+                    type="button"
+                    className="promo-btn"
+                    onClick={() => onSelectPromotion(code)}
+                  >
+                    <span className="promo-glyph">{icon}</span>
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </BoardFrame>
   );
 }

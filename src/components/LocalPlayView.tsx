@@ -6,7 +6,16 @@ import type { Key } from 'chessground/types';
 import 'chessground/assets/chessground.base.css';
 import 'chessground/assets/chessground.cburnett.css';
 import '../chesscom-theme.css';
-import { Bot, Flag, Handshake, Plus, RotateCcw, Wifi } from 'lucide-react';
+import {
+  Bot,
+  ChevronDown,
+  ChevronUp,
+  Flag,
+  Handshake,
+  Plus,
+  RotateCcw,
+  Wifi,
+} from 'lucide-react';
 import {
   computeDests,
   isPromotionMove,
@@ -24,6 +33,7 @@ import {
   type LocalGameSnapshot,
 } from '../local/client';
 import type { StreamState } from '../types';
+import { BoardFrame } from './BoardFrame';
 import { MobilePracticeView } from './MobilePracticeView';
 import { PlayerBar } from './PlayerBar';
 
@@ -100,6 +110,7 @@ function LocalWifiMatch() {
     null,
   );
   const [confirmResign, setConfirmResign] = useState(false);
+  const [seatOpen, setSeatOpen] = useState(() => !window.localStorage.getItem('lcc-local-name'));
   const [selectedPresetIdx, setSelectedPresetIdx] = useState(3); // 10+0 default
   const [clockElapsedSec, setClockElapsedSec] = useState(0);
 
@@ -134,6 +145,17 @@ function LocalWifiMatch() {
   const gameEnded = Boolean(snapshot?.status);
   const plyCount = snapshot?.plies.length ?? 0;
   const isTimed = (snapshot?.timeControl.initialSec ?? 0) > 0;
+
+  // Reset confirmResign if moves advance or after 4s
+  useEffect(() => {
+    setConfirmResign(false);
+  }, [plyCount]);
+
+  useEffect(() => {
+    if (!confirmResign) return;
+    const id = window.setTimeout(() => setConfirmResign(false), 4000);
+    return () => window.clearTimeout(id);
+  }, [confirmResign]);
 
   // Live clock tick
   useEffect(() => {
@@ -182,7 +204,7 @@ function LocalWifiMatch() {
     const api = Chessground(boardRef.current, {
       fen: START_FEN,
       orientation: seat,
-      coordinates: true,
+      coordinates: false,
       animation: { enabled: true, duration: 150 },
       highlight: { lastMove: true, check: true },
       movable: {
@@ -252,6 +274,7 @@ function LocalWifiMatch() {
 
   const handleSelectSeat = async (nextSeat: 'white' | 'black') => {
     setSeat(nextSeat);
+    setSeatOpen(false);
     window.localStorage.setItem('lcc-local-seat', nextSeat);
     const trimmed = playerName.trim();
     if (trimmed) {
@@ -316,41 +339,64 @@ function LocalWifiMatch() {
       </header>
 
       <section className="play-seat-card">
-        <div className="play-name-row">
-          <input
-            type="text"
-            className="url-input play-name-input"
-            value={playerName}
-            onChange={(e) => setPlayerName(e.target.value)}
-            onBlur={handleNameSave}
-            placeholder="Your name (e.g. Omar)"
-          />
-          <button type="button" className="btn btn-secondary" onClick={handleNameSave}>
-            Set Name
-          </button>
-        </div>
+        <button
+          type="button"
+          className="mobile-settings-toggle"
+          aria-expanded={seatOpen}
+          onClick={() => setSeatOpen((v) => !v)}
+        >
+          <span className="seat-summary-label">
+            <span className={`color-pip ${seat === 'white' ? 'pip-white' : 'pip-black'}`} />
+            <span>
+              Playing <strong>{seat === 'white' ? 'White' : 'Black'}</strong>
+              {playerName.trim() ? ` (${playerName.trim()})` : ''}
+            </span>
+          </span>
+          <span className="mobile-settings-toggle-right">
+            <span>{seatOpen ? 'Hide' : 'Change'}</span>
+            {seatOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+          </span>
+        </button>
 
-        <div className="play-seat-buttons">
-          <button
-            type="button"
-            className={`seat-btn ${seat === 'white' ? 'seat-selected' : ''}`}
-            onClick={() => handleSelectSeat('white')}
-          >
-            <span className="color-pip pip-white" />
-            <span>Play White</span>
-            <span className="seat-holder">({whiteInfo.name})</span>
-          </button>
+        {seatOpen && (
+          <div className="mobile-settings-body">
+            <div className="play-name-row">
+              <input
+                type="text"
+                className="url-input play-name-input"
+                value={playerName}
+                onChange={(e) => setPlayerName(e.target.value)}
+                onBlur={handleNameSave}
+                placeholder="Your name (e.g. Omar)"
+              />
+              <button type="button" className="btn btn-secondary" onClick={handleNameSave}>
+                Set Name
+              </button>
+            </div>
 
-          <button
-            type="button"
-            className={`seat-btn ${seat === 'black' ? 'seat-selected' : ''}`}
-            onClick={() => handleSelectSeat('black')}
-          >
-            <span className="color-pip pip-black" />
-            <span>Play Black</span>
-            <span className="seat-holder">({blackInfo.name})</span>
-          </button>
-        </div>
+            <div className="play-seat-buttons">
+              <button
+                type="button"
+                className={`seat-btn ${seat === 'white' ? 'seat-selected' : ''}`}
+                onClick={() => handleSelectSeat('white')}
+              >
+                <span className="color-pip pip-white" />
+                <span>Play White</span>
+                <span className="seat-holder">({whiteInfo.name})</span>
+              </button>
+
+              <button
+                type="button"
+                className={`seat-btn ${seat === 'black' ? 'seat-selected' : ''}`}
+                onClick={() => handleSelectSeat('black')}
+              >
+                <span className="color-pip pip-black" />
+                <span>Play Black</span>
+                <span className="seat-holder">({blackInfo.name})</span>
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {snapshot?.status && (
@@ -378,40 +424,42 @@ function LocalWifiMatch() {
           isWinner={snapshot?.winner === topColor}
         />
 
-        <div className="play-board-shell">
-          <div ref={boardRef} className="cg-wrap board-canvas" />
-          {pendingPromo && (
-            <div className="promo-overlay">
-              <div className="promo-card">
-                <span className="promo-title">Promote to:</span>
-                <div className="promo-options">
-                  {(
-                    [
-                      ['q', 'Queen', '♕'],
-                      ['r', 'Rook', '♖'],
-                      ['b', 'Bishop', '♗'],
-                      ['n', 'Knight', '♘'],
-                    ] as const
-                  ).map(([code, label, icon]) => (
-                    <button
-                      key={code}
-                      type="button"
-                      className="promo-btn"
-                      onClick={() => {
-                        const { from, to } = pendingPromo;
-                        setPendingPromo(null);
-                        void submitMove(from, to, code);
-                      }}
-                    >
-                      <span className="promo-glyph">{icon}</span>
-                      <span>{label}</span>
-                    </button>
-                  ))}
+        <BoardFrame orientation={seat}>
+          <div className="play-board-shell">
+            <div ref={boardRef} className="cg-wrap board-canvas" />
+            {pendingPromo && (
+              <div className="promo-overlay">
+                <div className="promo-card">
+                  <span className="promo-title">Promote to:</span>
+                  <div className="promo-options">
+                    {(
+                      [
+                        ['q', 'Queen', '♕'],
+                        ['r', 'Rook', '♖'],
+                        ['b', 'Bishop', '♗'],
+                        ['n', 'Knight', '♘'],
+                      ] as const
+                    ).map(([code, label, icon]) => (
+                      <button
+                        key={code}
+                        type="button"
+                        className="promo-btn"
+                        onClick={() => {
+                          const { from, to } = pendingPromo;
+                          setPendingPromo(null);
+                          void submitMove(from, to, code);
+                        }}
+                      >
+                        <span className="promo-glyph">{icon}</span>
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        </BoardFrame>
 
         <PlayerBar
           color={bottomColor}

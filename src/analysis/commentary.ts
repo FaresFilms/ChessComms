@@ -24,6 +24,7 @@ export interface MoveCommentary {
   evalBeforeText: string;
   evalAfterText: string;
   shapes: DrawShape[];
+  previewShapes: DrawShape[];
 }
 
 const PIECE_NAMES: Record<string, string> = {
@@ -326,6 +327,7 @@ export function generateMoveCommentary(params: {
 
   // Board highlights
   const shapes: DrawShape[] = [];
+  const previewShapes: DrawShape[] = [];
   const toSq = moveRecord.uci.slice(2, 4) as Key;
   const circleBrush = isGoodTier
     ? 'green'
@@ -335,12 +337,16 @@ export function generateMoveCommentary(params: {
 
   shapes.push({ orig: toSq, brush: circleBrush });
 
-  if (!isGoodTier && beforeAnalysis.bestMove && beforeAnalysis.bestMove.length >= 4) {
-    shapes.push({
+  if (beforeAnalysis.bestMove && beforeAnalysis.bestMove.length >= 4) {
+    const betterArrow: DrawShape = {
       orig: beforeAnalysis.bestMove.slice(0, 2) as Key,
       dest: beforeAnalysis.bestMove.slice(2, 4) as Key,
       brush: 'green',
-    });
+    };
+    previewShapes.push(betterArrow);
+    if (!isGoodTier) {
+      shapes.push(betterArrow);
+    }
   }
 
   if (!isGoodTier && afterPv[0] && afterPv[0].length >= 4) {
@@ -368,6 +374,7 @@ export function generateMoveCommentary(params: {
     evalBeforeText,
     evalAfterText,
     shapes,
+    previewShapes,
   };
 }
 

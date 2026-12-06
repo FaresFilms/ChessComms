@@ -88,6 +88,31 @@ export class StockfishManager {
     this.knownPlies = plies;
     let changed = false;
 
+    const fenByPly = new Map<number, string>();
+    for (const p of plies) {
+      fenByPly.set(p.ply, p.fen);
+    }
+
+    // Prune stale analyses (e.g. after a takeback + different move)
+    for (const key of Object.keys(this.analyses)) {
+      const plyNum = Number(key);
+      const expectedFen = fenByPly.get(plyNum);
+      if (!expectedFen || this.analyses[plyNum].fen !== expectedFen) {
+        delete this.analyses[plyNum];
+        changed = true;
+      }
+    }
+
+    // Abort in-flight search if its ply was removed or its FEN changed
+    if (
+      this.activePly !== null &&
+      !this.stopping &&
+      fenByPly.get(this.activePly) !== this.activeFen
+    ) {
+      this.stopping = true;
+      this.send('stop');
+    }
+
     for (const p of plies) {
       if (!this.analyses[p.ply]) {
         const terminal = checkTerminalPosition(p.ply, p.fen);
@@ -99,6 +124,7 @@ export class StockfishManager {
     }
 
     if (changed) {
+      this.analyses = { ...this.analyses };
       this.emit();
     }
 

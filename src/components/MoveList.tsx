@@ -40,10 +40,21 @@ export function MoveList({
   const maxPly = Math.max(0, plies.length - 1);
 
   useEffect(() => {
-    if (followingLive && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    } else if (activeRef.current) {
-      activeRef.current.scrollIntoView({ block: 'nearest' });
+    const container = scrollRef.current;
+    if (!container) return;
+    if (followingLive) {
+      container.scrollTop = container.scrollHeight;
+      return;
+    }
+    const el = activeRef.current;
+    if (el) {
+      const elTop = el.offsetTop;
+      const elBottom = elTop + el.offsetHeight;
+      if (elTop < container.scrollTop) {
+        container.scrollTop = elTop;
+      } else if (elBottom > container.scrollTop + container.clientHeight) {
+        container.scrollTop = elBottom - container.clientHeight;
+      }
     }
   }, [plies.length, viewPly, followingLive]);
 

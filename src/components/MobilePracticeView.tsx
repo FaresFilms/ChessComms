@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import {
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Eye,
   EyeOff,
@@ -35,6 +37,7 @@ import { PlayerBar } from './PlayerBar';
 export function MobilePracticeView() {
   const [botElo, setBotElo] = useState(1200);
   const [playerColor, setPlayerColor] = useState<'white' | 'black'>('white');
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [plies, setPlies] = useState<PlyRecord[]>([
     { ply: 0, fen: START_FEN, uci: null, san: null },
   ]);
@@ -104,6 +107,7 @@ export function MobilePracticeView() {
       setPlayerColor(nextColor);
       setBotThinking(false);
       setHintVisible(false);
+      setPreviewTargetPly(null);
       setPendingPromo(null);
       setBoardBadge(null);
       setGameResult(null);
@@ -198,6 +202,7 @@ export function MobilePracticeView() {
 
         pendingBadgePlyRef.current = nextPly;
         setHintVisible(false);
+        setPreviewTargetPly(null);
         setPendingPromo(null);
         setPlies((prev) => [...prev, nextRecord]);
         setViewPly(nextPly);
@@ -229,6 +234,7 @@ export function MobilePracticeView() {
     botRef.current?.cancelPending();
     setBotThinking(false);
     setHintVisible(false);
+    setPreviewTargetPly(null);
     setPendingPromo(null);
     setBoardBadge(null);
     pendingBadgePlyRef.current = null;
@@ -364,66 +370,75 @@ export function MobilePracticeView() {
   return (
     <div className="mobile-practice-stack">
       <section className="practice-box">
-        <div className="practice-elo-row">
-          <label htmlFor="mobile-bot-elo-slider" className="practice-elo-label">
-            Bot: <strong>{botElo} Elo</strong>
-          </label>
-          <div className="practice-side-toggle">
-            <button
-              type="button"
-              className={`side-chip ${playerColor === 'white' ? 'side-active' : ''}`}
-              onClick={() => startNewGame('white')}
-            >
-              White
-            </button>
-            <button
-              type="button"
-              className={`side-chip ${playerColor === 'black' ? 'side-active' : ''}`}
-              onClick={() => startNewGame('black')}
-            >
-              Black
-            </button>
+        <button
+          type="button"
+          className="mobile-settings-toggle"
+          aria-expanded={settingsOpen}
+          onClick={() => setSettingsOpen((v) => !v)}
+        >
+          <span>
+            Bot: <strong>{botElo} Elo</strong> •{' '}
+            <strong>{playerColor === 'white' ? 'White' : 'Black'}</strong>
+          </span>
+          <span className="mobile-settings-toggle-right">
+            <span>{settingsOpen ? 'Hide' : 'Settings'}</span>
+            {settingsOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+          </span>
+        </button>
+
+        {settingsOpen && (
+          <div className="mobile-settings-body">
+            <div className="practice-elo-row">
+              <label htmlFor="mobile-bot-elo-slider" className="practice-elo-label">
+                Strength: <strong>{botElo} Elo</strong>
+              </label>
+              <div className="practice-side-toggle">
+                <button
+                  type="button"
+                  className={`side-chip ${playerColor === 'white' ? 'side-active' : ''}`}
+                  onClick={() => startNewGame('white')}
+                >
+                  White
+                </button>
+                <button
+                  type="button"
+                  className={`side-chip ${playerColor === 'black' ? 'side-active' : ''}`}
+                  onClick={() => startNewGame('black')}
+                >
+                  Black
+                </button>
+              </div>
+            </div>
+
+            <input
+              id="mobile-bot-elo-slider"
+              type="range"
+              min={400}
+              max={2800}
+              step={50}
+              value={botElo}
+              onChange={(e) => setBotElo(Number(e.target.value))}
+              className="elo-slider"
+            />
+
+            <div className="elo-presets">
+              {ELO_PRESETS.map((p) => (
+                <button
+                  key={p.elo}
+                  type="button"
+                  className={`elo-preset-btn ${botElo === p.elo ? 'elo-preset-active' : ''}`}
+                  onClick={() => setBotElo(p.elo)}
+                >
+                  {p.label} ({p.elo})
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
-
-        <input
-          id="mobile-bot-elo-slider"
-          type="range"
-          min={400}
-          max={2800}
-          step={50}
-          value={botElo}
-          onChange={(e) => setBotElo(Number(e.target.value))}
-          className="elo-slider"
-        />
-
-        <div className="elo-presets">
-          {ELO_PRESETS.map((p) => (
-            <button
-              key={p.elo}
-              type="button"
-              className={`elo-preset-btn ${botElo === p.elo ? 'elo-preset-active' : ''}`}
-              onClick={() => setBotElo(p.elo)}
-            >
-              {p.label} ({p.elo})
-            </button>
-          ))}
-        </div>
+        )}
       </section>
 
       {gameResult && (
         <div className="game-result-banner play-result">{formatGameResult(gameResult)}</div>
-      )}
-
-      {!followingLive && (
-        <button
-          type="button"
-          className="history-banner mobile-history-banner"
-          onClick={() => handleSelectPly(latestPly)}
-        >
-          <Radio size={15} />
-          <span>Viewing move {viewPly} — Tap for Live</span>
-        </button>
       )}
 
       <div className="mobile-practice-board-row">
@@ -449,7 +464,13 @@ export function MobilePracticeView() {
             dests={dests}
             checkColor={checkColor}
             hintMoveUci={hintMoveUci}
-            commentaryShapes={activeCommentary?.shapes}
+            commentaryShapes={
+              activeCommentary
+                ? viewPly === activeCommentary.ply - 1
+                  ? activeCommentary.previewShapes
+                  : activeCommentary.shapes
+                : undefined
+            }
             onMove={handleBoardMove}
             pendingPromotion={pendingPromo}
             onSelectPromotion={(piece) => {
@@ -468,6 +489,20 @@ export function MobilePracticeView() {
       </div>
 
       <section className="practice-box">
+        {!followingLive && (
+          <button
+            type="button"
+            className="history-banner mobile-history-banner"
+            onClick={() => {
+              setPreviewTargetPly(null);
+              handleSelectPly(latestPly);
+            }}
+          >
+            <Radio size={15} />
+            <span>Viewing move {viewPly} — Tap for Live</span>
+          </button>
+        )}
+
         <div className="mobile-practice-actions">
           <button
             type="button"

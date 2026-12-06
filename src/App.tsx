@@ -168,6 +168,7 @@ export function App() {
     setMode('lichess');
     setBotThinking(false);
     setHintVisible(false);
+    setPreviewTargetPly(null);
     setPendingPromo(null);
     setGameId(id);
     setStreamState('connecting');
@@ -237,6 +238,7 @@ export function App() {
     setMode('local');
     setBotThinking(false);
     setHintVisible(false);
+    setPreviewTargetPly(null);
     setPendingPromo(null);
     setGameId('local');
     setStreamState('connecting');
@@ -350,6 +352,7 @@ export function App() {
       setStatusMessage('');
       setBotThinking(false);
       setHintVisible(false);
+      setPreviewTargetPly(null);
       setPendingPromo(null);
       setBoardBadge(null);
       setClockElapsedSec(0);
@@ -475,6 +478,7 @@ export function App() {
 
         pendingBadgePlyRef.current = nextPly;
         setHintVisible(false);
+        setPreviewTargetPly(null);
         setPendingPromo(null);
         setPlies((prev) => {
           const next = [...prev, nextRecord];
@@ -516,6 +520,7 @@ export function App() {
     botRef.current?.cancelPending();
     setBotThinking(false);
     setHintVisible(false);
+    setPreviewTargetPly(null);
     setPendingPromo(null);
     setBoardBadge(null);
     pendingBadgePlyRef.current = null;
@@ -884,7 +889,13 @@ export function App() {
                 dests={practiceDests}
                 checkColor={checkColor}
                 hintMoveUci={hintMoveUci}
-                commentaryShapes={activeCommentary?.shapes}
+                commentaryShapes={
+                  activeCommentary
+                    ? viewPly === activeCommentary.ply - 1
+                      ? activeCommentary.previewShapes
+                      : activeCommentary.shapes
+                    : undefined
+                }
                 onMove={handleBoardMove}
                 pendingPromotion={pendingPromo}
                 onSelectPromotion={(piece) => {
