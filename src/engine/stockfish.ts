@@ -11,6 +11,27 @@ function getSideToMove(fen: string): 'w' | 'b' {
   return parts[1] === 'b' ? 'b' : 'w';
 }
 
+function validateLegalMove(fen: string, uci: string | null): boolean {
+  if (!uci || uci.length < 4) return false;
+  let chess: Chess;
+  try {
+    chess = new Chess(fen);
+  } catch {
+    // Non-standard variant FEN: cannot validate with standard chess.js
+    return true;
+  }
+  try {
+    const move = chess.move({
+      from: uci.slice(0, 2),
+      to: uci.slice(2, 4),
+      promotion: uci.length > 4 ? uci[4] : undefined,
+    });
+    return Boolean(move);
+  } catch {
+    return false;
+  }
+}
+
 function checkTerminalPosition(ply: number, fen: string): PositionAnalysis | null {
   try {
     const chess = new Chess(fen);
@@ -58,6 +79,9 @@ export class StockfishManager {
   private activeBestMove: string | null = null;
   private activePv: string[] = [];
   private stopping = false;
+  private awaitingReadyForGo = false;
+  private pendingSearch: PlyRecord | null = null;
+  private needNewGame = false;
   private lastEmitTime = 0;
   private generation = 0;
 
@@ -135,9 +159,17 @@ export class StockfishManager {
     this.generation += 1;
     this.knownPlies = [];
     this.analyses = {};
-    if (this.activePly !== null && !this.stopping) {
-      this.stopping = true;
-      this.send('stop');
+    this.pendingSearch = null;
+    if (this.activePly !== null) {
+      this.needNewGame = true;
+      if (!this.stopping) {
+        this.stopping = true;
+        this.send('stop');
+      }
+    } else if (this.ready && !this.awaitingReadyForGo) {
+      this.send('ucinewgame');
+    } else {
+      this.needNewGame = true;
     }
     this.emit();
   }
@@ -190,6 +222,8 @@ export class StockfishManager {
   private scheduleNext(): void {
     if (!this.ready || !this.worker) return;
 
+    if (this.awaitingReadyForGo) return;
+
     const next = this.pickNextPly();
     if (!next) {
       if (this.activePly === null) {
@@ -210,7 +244,13 @@ export class StockfishManager {
       return;
     }
 
-    this.startSearch(next);
+    this.pendingSearch = next;
+    this.awaitingReadyForGo = true;
+    if (this.needNewGame) {
+      this.needNewGame = false;
+      this.send('ucinewgame');
+    }
+    this.send('isready');
   }
 
   private startSearch(record: PlyRecord): void {
@@ -237,8 +277,25 @@ export class StockfishManager {
     }
 
     if (line === 'readyok') {
-      this.ready = true;
-      this.scheduleNext();
+      if (!this.ready) {
+        this.ready = true;
+        this.scheduleNext();
+        return;
+      }
+
+      if (this.awaitingReadyForGo) {
+        this.awaitingReadyForGo = false;
+        const record = this.pendingSearch;
+        this.pendingSearch = null;
+        if (
+          record &&
+          this.knownPlies.some((p) => p.ply === record.ply && p.fen === record.fen)
+        ) {
+          this.startSearch(record);
+        } else {
+          this.scheduleNext();
+        }
+      }
       return;
     }
 
@@ -253,6 +310,7 @@ export class StockfishManager {
   }
 
   private parseInfoLine(line: string): void {
+    if (this.stopping) return;
     if (line.includes('lowerbound') || line.includes('upperbound')) return;
 
     const depthMatch = line.match(/\bdepth (\d+)/);
@@ -308,7 +366,9 @@ export class StockfishManager {
           ply: this.activePly,
           fen: this.activeFen!,
           eval: this.activeEval,
-          bestMove: this.activeBestMove,
+          bestMove: validateLegalMove(this.activeFen!, this.activeBestMove)
+            ? this.activeBestMove
+            : null,
           pv: this.activePv,
           depth: this.activeDepth,
           final: false,
@@ -320,7 +380,7 @@ export class StockfishManager {
 
   private handleBestMove(line: string): void {
     const tokens = line.split(/\s+/);
-    const bm = tokens[1] && tokens[1] !== '(none)' ? tokens[1] : this.activeBestMove;
+    const rawBm = tokens[1] && tokens[1] !== '(none)' ? tokens[1] : this.activeBestMove;
 
     const finishedPly = this.activePly;
     const finishedFen = this.activeFen;
@@ -337,14 +397,27 @@ export class StockfishManager {
       finishedFen !== null &&
       this.knownPlies.some((p) => p.ply === finishedPly && p.fen === finishedFen)
     ) {
+      const validBm = validateLegalMove(finishedFen, rawBm)
+        ? rawBm
+        : validateLegalMove(finishedFen, this.activeBestMove)
+          ? this.activeBestMove
+          : null;
+
+      const consistentPv =
+        validBm && this.activePv[0] === validBm
+          ? this.activePv
+          : validBm
+            ? [validBm]
+            : [];
+
       this.analyses = {
         ...this.analyses,
         [finishedPly]: {
           ply: finishedPly,
           fen: finishedFen,
           eval: this.activeEval,
-          bestMove: bm,
-          pv: this.activePv.length > 0 ? this.activePv : bm ? [bm] : [],
+          bestMove: validBm,
+          pv: consistentPv,
           depth: this.activeDepth,
           final: true,
         },

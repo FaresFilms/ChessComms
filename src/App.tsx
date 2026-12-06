@@ -716,8 +716,12 @@ export function App() {
     }
   }, [currentFen, sideToMove]);
 
-  const hintMoveUci =
-    mode === 'practice' && hintVisible ? (activeAnalysis?.bestMove ?? null) : null;
+  const readyBestMove =
+    activeAnalysis && (activeAnalysis.final || activeAnalysis.depth >= 14)
+      ? activeAnalysis.bestMove
+      : null;
+
+  const hintMoveUci = mode === 'practice' && hintVisible ? readyBestMove : null;
   const hintSan = hintMoveUci ? uciMoveToSan(currentFen, hintMoveUci) : null;
 
   const toggleCommentary = useCallback(() => {
@@ -881,7 +885,7 @@ export function App() {
                 fen={currentFen}
                 orientation={orientation}
                 lastMoveUci={activeRecord?.uci ?? null}
-                bestMoveUci={activeAnalysis?.bestMove ?? null}
+                bestMoveUci={readyBestMove}
                 showBestMoveArrow={showBestMoveArrow}
                 badge={mode === 'practice' && !commentaryEnabled ? null : boardBadge}
                 enableBoardInput={mode === 'practice'}
@@ -893,7 +897,9 @@ export function App() {
                   activeCommentary
                     ? viewPly === activeCommentary.ply - 1
                       ? activeCommentary.previewShapes
-                      : activeCommentary.shapes
+                      : viewPly === activeCommentary.ply
+                        ? activeCommentary.afterShapes
+                        : undefined
                     : undefined
                 }
                 onMove={handleBoardMove}

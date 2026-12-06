@@ -312,7 +312,12 @@ export function MobilePracticeView() {
     }
   }, [currentFen, sideToMove]);
 
-  const hintMoveUci = hintVisible ? (activeAnalysis?.bestMove ?? null) : null;
+  const readyBestMove =
+    activeAnalysis && (activeAnalysis.final || activeAnalysis.depth >= 14)
+      ? activeAnalysis.bestMove
+      : null;
+
+  const hintMoveUci = hintVisible ? readyBestMove : null;
   const hintSan = hintMoveUci ? uciMoveToSan(currentFen, hintMoveUci) : null;
 
   const toggleCommentary = useCallback(() => {
@@ -456,7 +461,7 @@ export function MobilePracticeView() {
             fen={currentFen}
             orientation={playerColor}
             lastMoveUci={activeRecord?.uci ?? null}
-            bestMoveUci={activeAnalysis?.bestMove ?? null}
+            bestMoveUci={readyBestMove}
             showBestMoveArrow={showBestMoveArrow}
             badge={commentaryEnabled ? boardBadge : null}
             enableBoardInput={true}
@@ -468,7 +473,9 @@ export function MobilePracticeView() {
               activeCommentary
                 ? viewPly === activeCommentary.ply - 1
                   ? activeCommentary.previewShapes
-                  : activeCommentary.shapes
+                  : viewPly === activeCommentary.ply
+                    ? activeCommentary.afterShapes
+                    : undefined
                 : undefined
             }
             onMove={handleBoardMove}

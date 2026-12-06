@@ -23,7 +23,7 @@ export interface MoveCommentary {
   refutationLineSan: string | null;
   evalBeforeText: string;
   evalAfterText: string;
-  shapes: DrawShape[];
+  afterShapes: DrawShape[];
   previewShapes: DrawShape[];
 }
 
@@ -325,8 +325,10 @@ export function generateMoveCommentary(params: {
     }
   }
 
-  // Board highlights
-  const shapes: DrawShape[] = [];
+  // Board highlights scoped strictly to the position they belong to:
+  // - previewShapes: shown on ply - 1 (exact board before your move -> green better arrow)
+  // - afterShapes: shown on ply (exact board right after your move -> circle + red punishment arrow)
+  const afterShapes: DrawShape[] = [];
   const previewShapes: DrawShape[] = [];
   const toSq = moveRecord.uci.slice(2, 4) as Key;
   const circleBrush = isGoodTier
@@ -335,22 +337,18 @@ export function generateMoveCommentary(params: {
       ? 'yellow'
       : 'red';
 
-  shapes.push({ orig: toSq, brush: circleBrush });
+  afterShapes.push({ orig: toSq, brush: circleBrush });
 
   if (beforeAnalysis.bestMove && beforeAnalysis.bestMove.length >= 4) {
-    const betterArrow: DrawShape = {
+    previewShapes.push({
       orig: beforeAnalysis.bestMove.slice(0, 2) as Key,
       dest: beforeAnalysis.bestMove.slice(2, 4) as Key,
       brush: 'green',
-    };
-    previewShapes.push(betterArrow);
-    if (!isGoodTier) {
-      shapes.push(betterArrow);
-    }
+    });
   }
 
   if (!isGoodTier && afterPv[0] && afterPv[0].length >= 4) {
-    shapes.push({
+    afterShapes.push({
       orig: afterPv[0].slice(0, 2) as Key,
       dest: afterPv[0].slice(2, 4) as Key,
       brush: 'red',
@@ -373,7 +371,7 @@ export function generateMoveCommentary(params: {
     refutationLineSan,
     evalBeforeText,
     evalAfterText,
-    shapes,
+    afterShapes,
     previewShapes,
   };
 }
