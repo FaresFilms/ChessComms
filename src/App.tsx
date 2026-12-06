@@ -1,0 +1,1170 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Chess } from 'chess.js';
+import {
+  ArrowLeftRight,
+  Bot,
+  Check,
+  Copy,
+  Cpu,
+  Eye,
+  EyeOff,
+  Lightbulb,
+  MessageSquareText,
+  Plus,
+  Radio,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+  Tv,
+  Wifi,
+} from 'lucide-react';
+import {
+  computeDests,
+  ELO_PRESETS,
+  evalTerminalState,
+  formatGameResult,
+  isPromotionMove,
+  START_FEN,
+  uciMoveToSan,
+} from './analysis/chessHelpers';
+import { classifyMove, formatEval } from './analysis/classify';
+import { pickPracticeCommentary } from './analysis/commentary';
+import { AccuracyPanel } from './components/AccuracyPanel';
+import { ChessBoard, type BoardBadge } from './components/ChessBoard';
+import { CommentaryCard } from './components/CommentaryCard';
+import { EvalBar } from './components/EvalBar';
+import { EvalGraph } from './components/EvalGraph';
+import { MoveList } from './components/MoveList';
+import { PlayerBar } from './components/PlayerBar';
+import { StockfishBot } from './engine/bot';
+import { StockfishManager } from './engine/stockfish';
+import {
+  fetchLichessTvGameId,
+  LichessGameStream,
+  parseLichessGameId,
+} from './lichess/stream';
+import {
+  connectLocalStream,
+  createLocalGame,
+  fetchLocalInfo,
+  TIME_CONTROL_PRESETS,
+} from './local/client';
+import type {
+  GameMeta,
+  MoveClassification,
+  PlyRecord,
+  PositionAnalysis,
+  StreamState,
+} from './types';
+
+export function App() {
+  const [urlInput, setUrlInput] = useState('');
+  const [mode, setMode] = useState<'lichess' | 'local' | 'practice'>('lichess');
+  const [gameId, setGameId] = useState<string | null>(null);
+  const [streamState, setStreamState] = useState<StreamState>('idle');
+  const [statusMessage, setStatusMessage] = useState<string>('');
+  const [meta, setMeta] = useState<GameMeta | null>(null);
+  const [plies, setPlies] = useState<PlyRecord[]>([]);
+  const [analyses, setAnalyses] = useState<Record<number, PositionAnalysis>>({});
+  const [analyzingPly, setAnalyzingPly] = useState<number | null>(null);
+  const [lanUrls, setLanUrls] = useState<string[]>([]);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [localPresetIdx, setLocalPresetIdx] = useState(3);
+
+  // Practice vs Bot state
+  const [botElo, setBotElo] = useState(1200);
+  const [playerColor, setPlayerColor] = useState<'white' | 'black'>('white');
+  const [botThinking, setBotThinking] = useState(false);
+  const [hintVisible, setHintVisible] = useState(false);
+  const [commentaryEnabled, setCommentaryEnabled] = useState(() => {
+    return window.localStorage.getItem('lcc-commentary-enabled') !== 'false';
+  });
+  const [previewTargetPly, setPreviewTargetPly] = useState<number | null>(null);
+  const [pendingPromo, setPendingPromo] = useState<{ from: string; to: string } | null>(
+    null,
+  );
+
+  const [orientation, setOrientation] = useState<'white' | 'black'>('white');
+  const [showBestMoveArrow, setShowBestMoveArrow] = useState(false);
+  const [viewPly, setViewPly] = useState(0);
+  const [followingLive, setFollowingLive] = useState(true);
+  const [boardBadge, setBoardBadge] = useState<BoardBadge | null>(null);
+  const [tvLoading, setTvLoading] = useState(false);
+  const [clockElapsedSec, setClockElapsedSec] = useState(0);
+
+  const engineRef = useRef<StockfishManager | null>(null);
+  const botRef = useRef<StockfishBot | null>(null);
+  const streamRef = useRef<LichessGameStream | null>(null);
+  const localStopRef = useRef<(() => void) | null>(null);
+  const lastLocalGameIdRef = useRef<string | null>(null);
+  const practiceSeqRef = useRef(0);
+  const followingLiveRef = useRef(true);
+  const prevPlyCountRef = useRef(0);
+  const pendingBadgePlyRef = useRef<number | null>(null);
+  const badgeTimerRef = useRef<number | null>(null);
+  const lastSyncTimeRef = useRef<number>(Date.now());
+
+  followingLiveRef.current = followingLive;
+
+  // Initialize single-threaded Stockfish WASM worker once
+  useEffect(() => {
+    const manager = new StockfishManager((nextAnalyses, nextAnalyzingPly) => {
+      setAnalyses(nextAnalyses);
+      setAnalyzingPly(nextAnalyzingPly);
+    });
+    engineRef.current = manager;
+    return () => {
+      manager.destroy();
+      engineRef.current = null;
+    };
+  }, []);
+
+  // Cleanup stream & bot on unmount
+  useEffect(() => {
+    return () => {
+      streamRef.current?.stop();
+      localStopRef.current?.();
+      botRef.current?.destroy();
+      botRef.current = null;
+      if (badgeTimerRef.current !== null) {
+        window.clearTimeout(badgeTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Feed new plies to Stockfish queue
+  useEffect(() => {
+    engineRef.current?.syncPositions(plies);
+  }, [plies]);
+
+  // Live clock countdown tick every 100ms while game is live
+  useEffect(() => {
+    if (streamState !== 'live' || plies.length < 3) {
+      setClockElapsedSec(0);
+      return;
+    }
+    const id = window.setInterval(() => {
+      setClockElapsedSec((Date.now() - lastSyncTimeRef.current) / 1000);
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [streamState, plies.length]);
+
+  const startWatching = useCallback((id: string) => {
+    streamRef.current?.stop();
+    localStopRef.current?.();
+    localStopRef.current = null;
+    botRef.current?.destroy();
+    botRef.current = null;
+    lastLocalGameIdRef.current = null;
+    if (badgeTimerRef.current !== null) {
+      window.clearTimeout(badgeTimerRef.current);
+      badgeTimerRef.current = null;
+    }
+
+    prevPlyCountRef.current = 0;
+    pendingBadgePlyRef.current = null;
+    lastSyncTimeRef.current = Date.now();
+
+    setMode('lichess');
+    setBotThinking(false);
+    setHintVisible(false);
+    setPendingPromo(null);
+    setGameId(id);
+    setStreamState('connecting');
+    setStatusMessage('');
+    setMeta(null);
+    setPlies([]);
+    setAnalyses({});
+    setAnalyzingPly(null);
+    setViewPly(0);
+    setFollowingLive(true);
+    setBoardBadge(null);
+    setClockElapsedSec(0);
+
+    engineRef.current?.reset();
+
+    const stream = new LichessGameStream(id, {
+      onStateChange: (nextState, message) => {
+        setStreamState(nextState);
+        setStatusMessage(message ?? '');
+      },
+      onMeta: (nextMeta) => {
+        setMeta(nextMeta);
+      },
+      onPlies: (nextPlies) => {
+        const prevCount = prevPlyCountRef.current;
+        const newCount = nextPlies.length;
+        if (prevCount > 0 && newCount > prevCount) {
+          // A new move landed live while watching
+          pendingBadgePlyRef.current = newCount - 1;
+        }
+        prevPlyCountRef.current = newCount;
+        lastSyncTimeRef.current = Date.now();
+        setClockElapsedSec(0);
+        setPlies(nextPlies);
+
+        if (followingLiveRef.current && newCount > 0) {
+          setViewPly(newCount - 1);
+        } else if (newCount > 0) {
+          setViewPly((prev) => Math.min(prev, newCount - 1));
+        } else {
+          setViewPly(0);
+        }
+      },
+    });
+
+    streamRef.current = stream;
+    stream.start();
+  }, []);
+
+  const startLocalEvent = useCallback(() => {
+    streamRef.current?.stop();
+    streamRef.current = null;
+    localStopRef.current?.();
+    localStopRef.current = null;
+    botRef.current?.destroy();
+    botRef.current = null;
+    lastLocalGameIdRef.current = null;
+    if (badgeTimerRef.current !== null) {
+      window.clearTimeout(badgeTimerRef.current);
+      badgeTimerRef.current = null;
+    }
+
+    prevPlyCountRef.current = 0;
+    pendingBadgePlyRef.current = null;
+    lastSyncTimeRef.current = Date.now();
+
+    setMode('local');
+    setBotThinking(false);
+    setHintVisible(false);
+    setPendingPromo(null);
+    setGameId('local');
+    setStreamState('connecting');
+    setStatusMessage('');
+    setMeta(null);
+    setPlies([]);
+    setAnalyses({});
+    setAnalyzingPly(null);
+    setViewPly(0);
+    setFollowingLive(true);
+    setBoardBadge(null);
+    setClockElapsedSec(0);
+
+    engineRef.current?.reset();
+
+    void fetchLocalInfo()
+      .then((info) => setLanUrls(info.lanUrls))
+      .catch(() => setLanUrls([]));
+
+    localStopRef.current = connectLocalStream(
+      (snapshot) => {
+        const isNewLocalGame =
+          lastLocalGameIdRef.current !== null &&
+          lastLocalGameIdRef.current !== snapshot.gameId;
+
+        if (isNewLocalGame) {
+          prevPlyCountRef.current = 0;
+          pendingBadgePlyRef.current = null;
+          setAnalyses({});
+          setAnalyzingPly(null);
+          setBoardBadge(null);
+          setViewPly(0);
+          setFollowingLive(true);
+          engineRef.current?.reset();
+        }
+        lastLocalGameIdRef.current = snapshot.gameId;
+        setGameId(snapshot.gameId);
+
+        const initSec = snapshot.timeControl.initialSec;
+        const speedLabel =
+          initSec === 0
+            ? 'unlimited'
+            : `${Math.floor(initSec / 60)}+${snapshot.timeControl.incrementSec}`;
+
+        setMeta({
+          id: snapshot.gameId,
+          speed: speedLabel,
+          rated: false,
+          white: { name: snapshot.white.name },
+          black: { name: snapshot.black.name },
+          status: snapshot.status,
+          winner: snapshot.winner,
+        });
+
+        const prevCount = prevPlyCountRef.current;
+        const newCount = snapshot.plies.length;
+        if (prevCount > 0 && newCount > prevCount) {
+          pendingBadgePlyRef.current = newCount - 1;
+        }
+        prevPlyCountRef.current = newCount;
+        lastSyncTimeRef.current = Date.now();
+        setClockElapsedSec(0);
+        setPlies(snapshot.plies);
+
+        if (followingLiveRef.current && newCount > 0) {
+          setViewPly(newCount - 1);
+        } else if (newCount > 0) {
+          setViewPly((prev) => Math.min(prev, newCount - 1));
+        } else {
+          setViewPly(0);
+        }
+      },
+      (nextState, message) => {
+        setStreamState(nextState);
+        setStatusMessage(message ?? '');
+      },
+    );
+  }, []);
+
+  const startPracticeGame = useCallback(
+    (color: 'white' | 'black' = playerColor, eloOverride?: number) => {
+      streamRef.current?.stop();
+      streamRef.current = null;
+      localStopRef.current?.();
+      localStopRef.current = null;
+      lastLocalGameIdRef.current = null;
+      if (badgeTimerRef.current !== null) {
+        window.clearTimeout(badgeTimerRef.current);
+        badgeTimerRef.current = null;
+      }
+
+      if (!botRef.current) {
+        botRef.current = new StockfishBot();
+      } else {
+        botRef.current.cancelPending();
+      }
+
+      practiceSeqRef.current += 1;
+      const practiceId = `practice-${practiceSeqRef.current}`;
+      const effectiveElo = eloOverride ?? botElo;
+
+      prevPlyCountRef.current = 1;
+      pendingBadgePlyRef.current = null;
+      lastSyncTimeRef.current = Date.now();
+
+      setMode('practice');
+      setPlayerColor(color);
+      setOrientation(color);
+      setGameId(practiceId);
+      setStreamState('live');
+      setStatusMessage('');
+      setBotThinking(false);
+      setHintVisible(false);
+      setPendingPromo(null);
+      setBoardBadge(null);
+      setClockElapsedSec(0);
+      setAnalyses({});
+      setAnalyzingPly(null);
+      setViewPly(0);
+      setFollowingLive(true);
+
+      const botPlayerInfo = { name: `Coach Bot`, rating: effectiveElo };
+      const humanPlayerInfo = { name: 'You' };
+      setMeta({
+        id: practiceId,
+        speed: 'practice',
+        rated: false,
+        white: color === 'white' ? humanPlayerInfo : botPlayerInfo,
+        black: color === 'black' ? humanPlayerInfo : botPlayerInfo,
+      });
+
+      setPlies([{ ply: 0, fen: START_FEN, uci: null, san: null }]);
+      engineRef.current?.reset();
+    },
+    [botElo, playerColor],
+  );
+
+  // Sync bot Elo rating label in PlayerBar if user adjusts Elo mid-game
+  useEffect(() => {
+    if (mode !== 'practice') return;
+    setMeta((prev) => {
+      if (!prev) return prev;
+      const botSide = playerColor === 'white' ? 'black' : 'white';
+      return {
+        ...prev,
+        [botSide]: { name: 'Coach Bot', rating: botElo },
+      };
+    });
+  }, [botElo, mode, playerColor]);
+
+  // Bot move execution loop in Practice Mode
+  useEffect(() => {
+    if (mode !== 'practice' || streamState !== 'live' || plies.length === 0) return;
+    const latest = plies[plies.length - 1];
+    const turn: 'white' | 'black' = latest.fen.split(' ')[1] === 'b' ? 'black' : 'white';
+    if (turn === playerColor) return;
+
+    let cancelled = false;
+    setBotThinking(true);
+    setHintVisible(false);
+
+    const timer = window.setTimeout(async () => {
+      if (cancelled || !botRef.current) return;
+      const uci = await botRef.current.getMove(latest.fen, botElo);
+      if (cancelled || !uci) {
+        if (!cancelled) setBotThinking(false);
+        return;
+      }
+
+      try {
+        const chess = new Chess(latest.fen);
+        const move = chess.move({
+          from: uci.slice(0, 2),
+          to: uci.slice(2, 4),
+          promotion: uci.length > 4 ? uci[4] : undefined,
+        });
+        if (!move) {
+          setBotThinking(false);
+          return;
+        }
+        const nextRecord: PlyRecord = {
+          ply: latest.ply + 1,
+          fen: chess.fen(),
+          uci: `${move.from}${move.to}${move.promotion ?? ''}`,
+          san: move.san,
+        };
+        const term = evalTerminalState(chess, turn);
+        setPlies((prev) => {
+          const next = [...prev, nextRecord];
+          prevPlyCountRef.current = next.length;
+          return next;
+        });
+        if (followingLiveRef.current) {
+          setViewPly(nextRecord.ply);
+        }
+        if (term) {
+          setMeta((m) => (m ? { ...m, status: term.status, winner: term.winner } : m));
+          setStreamState('finished');
+        }
+      } finally {
+        if (!cancelled) {
+          setBotThinking(false);
+        }
+      }
+    }, 320);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      botRef.current?.cancelPending();
+      setBotThinking(false);
+    };
+  }, [mode, streamState, plies, playerColor, botElo]);
+
+  const applyPracticePlayerMove = useCallback(
+    (from: string, to: string, promotion?: string) => {
+      if (mode !== 'practice' || streamState !== 'live' || botThinking) return;
+      const latest = plies[plies.length - 1];
+      if (!latest) return;
+      const turn: 'white' | 'black' = latest.fen.split(' ')[1] === 'b' ? 'black' : 'white';
+      if (turn !== playerColor) return;
+
+      try {
+        const chess = new Chess(latest.fen);
+        const move = chess.move({ from, to, promotion });
+        if (!move) return;
+
+        const nextPly = latest.ply + 1;
+        const nextRecord: PlyRecord = {
+          ply: nextPly,
+          fen: chess.fen(),
+          uci: `${move.from}${move.to}${move.promotion ?? ''}`,
+          san: move.san,
+        };
+        const term = evalTerminalState(chess, playerColor);
+
+        pendingBadgePlyRef.current = nextPly;
+        setHintVisible(false);
+        setPendingPromo(null);
+        setPlies((prev) => {
+          const next = [...prev, nextRecord];
+          prevPlyCountRef.current = next.length;
+          return next;
+        });
+        setViewPly(nextPly);
+        setFollowingLive(true);
+
+        if (term) {
+          setMeta((m) => (m ? { ...m, status: term.status, winner: term.winner } : m));
+          setStreamState('finished');
+        }
+      } catch {
+        // ignore illegal move
+      }
+    },
+    [mode, streamState, botThinking, plies, playerColor],
+  );
+
+  const handleBoardMove = useCallback(
+    (from: string, to: string) => {
+      if (mode !== 'practice' || !followingLive || streamState !== 'live' || botThinking) {
+        return;
+      }
+      const latest = plies[plies.length - 1];
+      if (!latest) return;
+      if (isPromotionMove(latest.fen, from, to)) {
+        setPendingPromo({ from, to });
+        return;
+      }
+      applyPracticePlayerMove(from, to);
+    },
+    [mode, followingLive, streamState, botThinking, plies, applyPracticePlayerMove],
+  );
+
+  const handlePracticeTakeback = useCallback(() => {
+    if (mode !== 'practice' || plies.length <= 1) return;
+    botRef.current?.cancelPending();
+    setBotThinking(false);
+    setHintVisible(false);
+    setPendingPromo(null);
+    setBoardBadge(null);
+    pendingBadgePlyRef.current = null;
+
+    const latest = plies[plies.length - 1];
+    const turn: 'white' | 'black' = latest.fen.split(' ')[1] === 'b' ? 'black' : 'white';
+    const stepsBack = turn === playerColor && plies.length >= 3 ? 2 : 1;
+    const nextPlies = plies.slice(0, plies.length - stepsBack);
+
+    prevPlyCountRef.current = nextPlies.length;
+    setPlies(nextPlies);
+    setViewPly(nextPlies.length - 1);
+    setFollowingLive(true);
+    setMeta((m) => (m ? { ...m, status: undefined, winner: undefined } : m));
+    setStreamState('live');
+  }, [mode, plies, playerColor]);
+
+  const handleCopyPlayUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 1800);
+    } catch {
+      // clipboard blocked
+    }
+  };
+
+  const handleStartNewLocalGame = async () => {
+    const preset = TIME_CONTROL_PRESETS[localPresetIdx] ?? TIME_CONTROL_PRESETS[3];
+    try {
+      await createLocalGame({
+        initialSec: preset.initialSec,
+        incrementSec: preset.incrementSec,
+      });
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Failed to start local game');
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parseLichessGameId(urlInput);
+    if (!parsed) {
+      setStreamState('error');
+      setStatusMessage('Enter a valid Lichess game URL or 8-character game ID.');
+      return;
+    }
+    startWatching(parsed);
+  };
+
+  const handleWatchTv = async () => {
+    setTvLoading(true);
+    try {
+      const id = await fetchLichessTvGameId();
+      setUrlInput(`https://lichess.org/${id}`);
+      startWatching(id);
+    } catch (err) {
+      setStreamState('error');
+      setStatusMessage(
+        err instanceof Error ? err.message : 'Failed to load Lichess TV game.',
+      );
+    } finally {
+      setTvLoading(false);
+    }
+  };
+
+  const latestPly = Math.max(0, plies.length - 1);
+
+  const handleSelectPly = useCallback(
+    (ply: number) => {
+      const clamped = Math.max(0, Math.min(latestPly, ply));
+      setViewPly(clamped);
+      setFollowingLive(clamped === latestPly);
+    },
+    [latestPly],
+  );
+
+  // Keyboard navigation
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleSelectPly(viewPly - 1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleSelectPly(viewPly + 1);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        handleSelectPly(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        handleSelectPly(latestPly);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [viewPly, latestPly, handleSelectPly]);
+
+  // Classify all moves whose before & after analyses are finalized
+  const classifications = useMemo(() => {
+    const result: Record<number, MoveClassification> = {};
+    for (let i = 1; i < plies.length; i++) {
+      const curr = plies[i];
+      const before = analyses[i - 1];
+      const after = analyses[i];
+      if (!curr.uci || !before?.final || !after?.final) continue;
+      const mover: 'white' | 'black' = i % 2 === 1 ? 'white' : 'black';
+      result[curr.ply] = classifyMove(curr.uci, mover, before, after);
+    }
+    return result;
+  }, [plies, analyses]);
+
+  // Trigger big stream-style rating badge when a new live move finishes classifying
+  useEffect(() => {
+    const pendingPly = pendingBadgePlyRef.current;
+    if (pendingPly === null) return;
+    const cls = classifications[pendingPly];
+    if (!cls) return;
+
+    pendingBadgePlyRef.current = null;
+    const moveRecord = plies[pendingPly];
+    setBoardBadge({
+      key: `${gameId ?? 'g'}-${pendingPly}`,
+      rating: cls.rating,
+      san: moveRecord?.san ?? moveRecord?.uci ?? null,
+    });
+
+    if (badgeTimerRef.current !== null) {
+      window.clearTimeout(badgeTimerRef.current);
+    }
+    badgeTimerRef.current = window.setTimeout(() => {
+      setBoardBadge(null);
+      badgeTimerRef.current = null;
+    }, 2600);
+  }, [classifications, plies, gameId]);
+
+  const activeRecord = plies[viewPly];
+  const currentFen = activeRecord?.fen ?? START_FEN;
+  const activeAnalysis = analyses[viewPly];
+  const liveAnalysis = analyses[latestPly];
+  const barEval = (followingLive ? liveAnalysis : activeAnalysis)?.eval;
+
+  const sideToMove = currentFen.split(' ')[1] === 'b' ? 'black' : 'white';
+  const liveTurn =
+    (plies[latestPly]?.fen ?? START_FEN).split(' ')[1] === 'b' ? 'black' : 'white';
+
+  // Compute displayed clocks
+  const baseWc = activeRecord?.wc;
+  const baseBc = activeRecord?.bc;
+  const isLiveTicking =
+    mode !== 'practice' && streamState === 'live' && followingLive && plies.length >= 3;
+  const whiteClock =
+    baseWc !== undefined && isLiveTicking && liveTurn === 'white'
+      ? Math.max(0, baseWc - clockElapsedSec)
+      : baseWc;
+  const blackClock =
+    baseBc !== undefined && isLiveTicking && liveTurn === 'black'
+      ? Math.max(0, baseBc - clockElapsedSec)
+      : baseBc;
+
+  const whitePlayer = meta?.white ?? { name: 'White' };
+  const blackPlayer = meta?.black ?? { name: 'Black' };
+
+  const topColor = orientation === 'white' ? 'black' : 'white';
+  const bottomColor = orientation === 'white' ? 'white' : 'black';
+
+  const finalizedCount = useMemo(
+    () => plies.reduce((acc, p) => (analyses[p.ply]?.final ? acc + 1 : acc), 0),
+    [plies, analyses],
+  );
+
+  // Interactive legal moves for Practice Mode
+  const practiceCanMove =
+    mode === 'practice' &&
+    followingLive &&
+    streamState === 'live' &&
+    liveTurn === playerColor &&
+    !botThinking;
+
+  const practiceDests = useMemo(() => {
+    if (!practiceCanMove) return undefined;
+    return computeDests(currentFen);
+  }, [practiceCanMove, currentFen]);
+
+  const checkColor = useMemo(() => {
+    try {
+      const c = new Chess(currentFen);
+      return c.inCheck() ? sideToMove : false;
+    } catch {
+      return false;
+    }
+  }, [currentFen, sideToMove]);
+
+  const hintMoveUci =
+    mode === 'practice' && hintVisible ? (activeAnalysis?.bestMove ?? null) : null;
+  const hintSan = hintMoveUci ? uciMoveToSan(currentFen, hintMoveUci) : null;
+
+  const toggleCommentary = useCallback(() => {
+    setCommentaryEnabled((prev) => {
+      const next = !prev;
+      window.localStorage.setItem('lcc-commentary-enabled', String(next));
+      if (!next) setPreviewTargetPly(null);
+      return next;
+    });
+  }, []);
+
+  const activeCommentary = useMemo(() => {
+    if (mode !== 'practice' || !commentaryEnabled) return null;
+    return pickPracticeCommentary({
+      plies,
+      analyses,
+      classifications,
+      playerColor,
+      viewPly,
+      followingLive,
+      previewTargetPly,
+    });
+  }, [
+    mode,
+    commentaryEnabled,
+    plies,
+    analyses,
+    classifications,
+    playerColor,
+    viewPly,
+    followingLive,
+    previewTargetPly,
+  ]);
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <Sparkles size={22} className="brand-icon" />
+          <h1>Live Chess Commentator</h1>
+        </div>
+
+        <form className="watch-form" onSubmit={handleSubmit}>
+          <input
+            type="text"
+            className="url-input"
+            value={urlInput}
+            onChange={(e) => setUrlInput(e.target.value)}
+            placeholder="Paste Lichess game URL or ID (e.g. AbC123xy)"
+            aria-label="Lichess game URL or ID"
+          />
+          <button type="submit" className="btn btn-primary">
+            Watch
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={handleWatchTv}
+            disabled={tvLoading}
+            title="Load a live featured game from Lichess TV"
+          >
+            <Tv size={16} />
+            <span>{tvLoading ? 'Loading...' : 'Lichess TV'}</span>
+          </button>
+          <button
+            type="button"
+            className={`btn btn-secondary ${mode === 'local' ? 'btn-local-active' : ''}`}
+            onClick={startLocalEvent}
+            title="Host a zero-delay local Wi-Fi match for phones"
+          >
+            <Wifi size={16} />
+            <span>Local Event</span>
+          </button>
+          <button
+            type="button"
+            className={`btn btn-secondary ${mode === 'practice' ? 'btn-local-active' : ''}`}
+            onClick={() => startPracticeGame(playerColor)}
+            title="Practice against a configurable-Elo bot with hints and instant feedback"
+          >
+            <Bot size={16} />
+            <span>Practice vs Bot</span>
+          </button>
+        </form>
+
+        <div className="topbar-actions">
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() =>
+              setOrientation((o) => (o === 'white' ? 'black' : 'white'))
+            }
+            title="Flip board"
+          >
+            <ArrowLeftRight size={16} />
+            <span>Flip</span>
+          </button>
+
+          <button
+            type="button"
+            className={`btn btn-ghost ${showBestMoveArrow ? 'btn-active' : ''}`}
+            onClick={() => setShowBestMoveArrow((v) => !v)}
+            title="Toggle engine best move arrow"
+          >
+            {showBestMoveArrow ? <Eye size={16} /> : <EyeOff size={16} />}
+            <span>Best Move</span>
+          </button>
+
+          {gameId && mode !== 'practice' && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => (mode === 'local' ? startLocalEvent() : startWatching(gameId))}
+              title="Force fresh resync"
+            >
+              <RefreshCw size={16} />
+              <span>Resync</span>
+            </button>
+          )}
+
+          {plies.length > 0 && !followingLive && (
+            <button
+              type="button"
+              className="btn btn-live-jump"
+              onClick={() => handleSelectPly(latestPly)}
+            >
+              <Radio size={15} />
+              <span>Back to Live</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      <main className="main-grid">
+        <section className="stage-column">
+          {!followingLive && plies.length > 0 && (
+            <button
+              type="button"
+              className="history-banner"
+              onClick={() => handleSelectPly(latestPly)}
+            >
+              <Radio size={15} />
+              <span>
+                Viewing move {viewPly} of {latestPly} — Click to jump to Live
+              </span>
+            </button>
+          )}
+
+          <div className="board-area">
+            <EvalBar evalScore={barEval} orientation={orientation} />
+
+            <div className="board-stack">
+              <PlayerBar
+                color={topColor}
+                player={topColor === 'white' ? whitePlayer : blackPlayer}
+                clockSec={topColor === 'white' ? whiteClock : blackClock}
+                isTurn={streamState === 'live' && sideToMove === topColor}
+                isWinner={meta?.winner === topColor}
+              />
+
+              <ChessBoard
+                fen={currentFen}
+                orientation={orientation}
+                lastMoveUci={activeRecord?.uci ?? null}
+                bestMoveUci={activeAnalysis?.bestMove ?? null}
+                showBestMoveArrow={showBestMoveArrow}
+                badge={mode === 'practice' && !commentaryEnabled ? null : boardBadge}
+                enableBoardInput={mode === 'practice'}
+                movableColor={practiceCanMove ? playerColor : undefined}
+                dests={practiceDests}
+                checkColor={checkColor}
+                hintMoveUci={hintMoveUci}
+                commentaryShapes={activeCommentary?.shapes}
+                onMove={handleBoardMove}
+                pendingPromotion={pendingPromo}
+                onSelectPromotion={(piece) => {
+                  if (!pendingPromo) return;
+                  applyPracticePlayerMove(pendingPromo.from, pendingPromo.to, piece);
+                }}
+              />
+
+              <PlayerBar
+                color={bottomColor}
+                player={bottomColor === 'white' ? whitePlayer : blackPlayer}
+                clockSec={bottomColor === 'white' ? whiteClock : blackClock}
+                isTurn={streamState === 'live' && sideToMove === bottomColor}
+                isWinner={meta?.winner === bottomColor}
+              />
+            </div>
+          </div>
+
+          <EvalGraph
+            plies={plies}
+            analyses={analyses}
+            classifications={classifications}
+            viewPly={viewPly}
+            onSelectPly={handleSelectPly}
+          />
+        </section>
+
+        <aside className="sidebar-column">
+          <div className="status-card">
+            <div className="status-row">
+              <span className={`status-badge state-${streamState}`}>
+                {streamState === 'live' && <span className="live-dot" />}
+                {streamState.toUpperCase()}
+              </span>
+              {meta?.speed && (
+                <span className="meta-pill">
+                  {meta.speed.toUpperCase()}
+                  {meta.rated ? ' • RATED' : ''}
+                </span>
+              )}
+              {gameId && mode === 'lichess' && (
+                <a
+                  href={`https://lichess.org/${gameId}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="lichess-link"
+                >
+                  #{gameId}
+                </a>
+              )}
+              {mode === 'local' && (
+                <span className="lichess-link">LOCAL WIFI</span>
+              )}
+              {mode === 'practice' && (
+                <span className="lichess-link">PRACTICE VS BOT</span>
+              )}
+            </div>
+
+            {mode === 'practice' && (
+              <div className="practice-box">
+                <div className="practice-elo-row">
+                  <label htmlFor="bot-elo-slider" className="practice-elo-label">
+                    Bot Strength: <strong>{botElo} Elo</strong>
+                  </label>
+                  <div className="practice-side-toggle">
+                    <button
+                      type="button"
+                      className={`side-chip ${playerColor === 'white' ? 'side-active' : ''}`}
+                      onClick={() => startPracticeGame('white')}
+                    >
+                      Play White
+                    </button>
+                    <button
+                      type="button"
+                      className={`side-chip ${playerColor === 'black' ? 'side-active' : ''}`}
+                      onClick={() => startPracticeGame('black')}
+                    >
+                      Play Black
+                    </button>
+                  </div>
+                </div>
+
+                <input
+                  id="bot-elo-slider"
+                  type="range"
+                  min={400}
+                  max={2800}
+                  step={50}
+                  value={botElo}
+                  onChange={(e) => setBotElo(Number(e.target.value))}
+                  className="elo-slider"
+                />
+
+                <div className="elo-presets">
+                  {ELO_PRESETS.map((p) => (
+                    <button
+                      key={p.elo}
+                      type="button"
+                      className={`elo-preset-btn ${botElo === p.elo ? 'elo-preset-active' : ''}`}
+                      onClick={() => setBotElo(p.elo)}
+                    >
+                      {p.label} ({p.elo})
+                    </button>
+                  ))}
+                </div>
+
+                <div className="practice-action-row practice-action-row-4">
+                  <button
+                    type="button"
+                    className={`btn btn-secondary btn-sm ${hintVisible ? 'btn-hint-active' : ''}`}
+                    disabled={streamState !== 'live' || botThinking || !followingLive}
+                    onClick={() => setHintVisible((v) => !v)}
+                  >
+                    <Lightbulb size={15} />
+                    <span>{hintVisible ? 'Hide Hint' : 'Hint'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`btn btn-secondary btn-sm ${commentaryEnabled ? 'btn-commentary-active' : ''}`}
+                    aria-pressed={commentaryEnabled}
+                    onClick={toggleCommentary}
+                    title="Toggle move explanations & board highlights"
+                  >
+                    <MessageSquareText size={15} />
+                    <span>Commentary</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={plies.length <= 1}
+                    onClick={handlePracticeTakeback}
+                  >
+                    <RotateCcw size={15} />
+                    <span>Takeback</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => startPracticeGame(playerColor)}
+                  >
+                    <Plus size={15} />
+                    <span>New Game</span>
+                  </button>
+                </div>
+
+                {hintVisible && (
+                  <div className="practice-hint-banner">
+                    <Lightbulb size={15} />
+                    <span>
+                      {hintSan
+                        ? `Suggested move: ${hintSan}`
+                        : 'Calculating best hint...'}
+                    </span>
+                  </div>
+                )}
+
+                {botThinking && (
+                  <div className="practice-thinking">Bot ({botElo}) is thinking...</div>
+                )}
+
+                {activeCommentary && (
+                  <CommentaryCard
+                    commentary={activeCommentary}
+                    viewingBeforeMove={viewPly === activeCommentary.ply - 1}
+                    onInspectBefore={() => {
+                      setPreviewTargetPly(activeCommentary.ply);
+                      handleSelectPly(activeCommentary.ply - 1);
+                    }}
+                    onBackToAfter={() => {
+                      setPreviewTargetPly(null);
+                      handleSelectPly(latestPly);
+                    }}
+                  />
+                )}
+              </div>
+            )}
+
+            {mode === 'local' && (
+              <div className="local-event-box">
+                <div className="local-link-label">
+                  Friends join on their phones (same Wi-Fi):
+                </div>
+                <div className="local-link-row">
+                  <code className="local-link-code">
+                    {lanUrls[0] ?? `${window.location.origin}/play`}
+                  </code>
+                  <button
+                    type="button"
+                    className="nav-btn"
+                    title="Copy player link"
+                    onClick={() =>
+                      void handleCopyPlayUrl(
+                        lanUrls[0] ?? `${window.location.origin}/play`,
+                      )
+                    }
+                  >
+                    {copiedUrl ? <Check size={14} /> : <Copy size={14} />}
+                  </button>
+                </div>
+                {lanUrls.length > 1 && (
+                  <div className="local-alt-ips">
+                    Alt: {lanUrls.slice(1, 3).join(' • ')}
+                  </div>
+                )}
+                <div className="local-host-controls">
+                  <select
+                    className="tc-select"
+                    value={localPresetIdx}
+                    onChange={(e) => setLocalPresetIdx(Number(e.target.value))}
+                    aria-label="Local match time control"
+                  >
+                    {TIME_CONTROL_PRESETS.map((p, idx) => (
+                      <option key={p.label} value={idx}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void handleStartNewLocalGame()}
+                  >
+                    <Plus size={14} />
+                    <span>New Game</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {meta?.status && (
+              <div className="game-result-banner">{formatGameResult(meta)}</div>
+            )}
+
+            {statusMessage && (
+              <div
+                className={`status-message ${
+                  streamState === 'error' ? 'msg-error' : ''
+                }`}
+              >
+                {statusMessage}
+              </div>
+            )}
+
+            <div className="engine-strip">
+              <Cpu size={15} />
+              <span>
+                {plies.length === 0
+                  ? 'Stockfish 19 WASM ready'
+                  : analyzingPly !== null
+                    ? `Analyzing ply ${analyzingPly} (${finalizedCount}/${plies.length} done)`
+                    : `Analyzed all ${plies.length} positions`}
+              </span>
+              <span className="engine-eval-chip">
+                {formatEval(activeAnalysis?.eval)}
+                {activeAnalysis ? ` d${activeAnalysis.depth}` : ''}
+              </span>
+            </div>
+          </div>
+
+          <MoveList
+            plies={plies}
+            classifications={classifications}
+            viewPly={viewPly}
+            followingLive={followingLive}
+            onSelectPly={handleSelectPly}
+          />
+
+          <AccuracyPanel
+            plies={plies}
+            classifications={classifications}
+            whiteName={whitePlayer.name}
+            blackName={blackPlayer.name}
+          />
+        </aside>
+      </main>
+    </div>
+  );
+}
+
+export default App;

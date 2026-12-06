@@ -1,0 +1,6 @@
+node_modules/
+dist/
+public/stockfish/
+.vite/
+*.local
+.DS_Store

@@ -1,0 +1,588 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Chess } from 'chess.js';
+import {
+  Cpu,
+  Eye,
+  EyeOff,
+  Lightbulb,
+  MessageSquareText,
+  Plus,
+  Radio,
+  RotateCcw,
+} from 'lucide-react';
+import {
+  computeDests,
+  ELO_PRESETS,
+  evalTerminalState,
+  formatGameResult,
+  isPromotionMove,
+  START_FEN,
+  uciMoveToSan,
+} from '../analysis/chessHelpers';
+import { classifyMove, formatEval } from '../analysis/classify';
+import { pickPracticeCommentary } from '../analysis/commentary';
+import { StockfishBot } from '../engine/bot';
+import { StockfishManager } from '../engine/stockfish';
+import type { MoveClassification, PlyRecord, PositionAnalysis } from '../types';
+import { AccuracyPanel } from './AccuracyPanel';
+import { ChessBoard, type BoardBadge } from './ChessBoard';
+import { CommentaryCard } from './CommentaryCard';
+import { EvalBar } from './EvalBar';
+import { EvalGraph } from './EvalGraph';
+import { MoveList } from './MoveList';
+import { PlayerBar } from './PlayerBar';
+
+export function MobilePracticeView() {
+  const [botElo, setBotElo] = useState(1200);
+  const [playerColor, setPlayerColor] = useState<'white' | 'black'>('white');
+  const [plies, setPlies] = useState<PlyRecord[]>([
+    { ply: 0, fen: START_FEN, uci: null, san: null },
+  ]);
+  const [analyses, setAnalyses] = useState<Record<number, PositionAnalysis>>({});
+  const [analyzingPly, setAnalyzingPly] = useState<number | null>(null);
+  const [viewPly, setViewPly] = useState(0);
+  const [followingLive, setFollowingLive] = useState(true);
+  const [botThinking, setBotThinking] = useState(false);
+  const [hintVisible, setHintVisible] = useState(false);
+  const [commentaryEnabled, setCommentaryEnabled] = useState(() => {
+    return window.localStorage.getItem('lcc-commentary-enabled') !== 'false';
+  });
+  const [previewTargetPly, setPreviewTargetPly] = useState<number | null>(null);
+  const [showBestMoveArrow, setShowBestMoveArrow] = useState(false);
+  const [pendingPromo, setPendingPromo] = useState<{ from: string; to: string } | null>(
+    null,
+  );
+  const [boardBadge, setBoardBadge] = useState<BoardBadge | null>(null);
+  const [gameResult, setGameResult] = useState<{
+    status: { id: number; name: string };
+    winner?: 'white' | 'black';
+  } | null>(null);
+
+  const engineRef = useRef<StockfishManager | null>(null);
+  const botRef = useRef<StockfishBot | null>(null);
+  const gameSeqRef = useRef(1);
+  const followingLiveRef = useRef(true);
+  const pendingBadgePlyRef = useRef<number | null>(null);
+  const badgeTimerRef = useRef<number | null>(null);
+
+  followingLiveRef.current = followingLive;
+
+  useEffect(() => {
+    const engine = new StockfishManager((nextAnalyses, nextAnalyzingPly) => {
+      setAnalyses(nextAnalyses);
+      setAnalyzingPly(nextAnalyzingPly);
+    });
+    const bot = new StockfishBot();
+    engineRef.current = engine;
+    botRef.current = bot;
+
+    return () => {
+      engine.destroy();
+      bot.destroy();
+      engineRef.current = null;
+      botRef.current = null;
+      if (badgeTimerRef.current !== null) {
+        window.clearTimeout(badgeTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    engineRef.current?.syncPositions(plies);
+  }, [plies]);
+
+  const startNewGame = useCallback(
+    (nextColor: 'white' | 'black' = playerColor) => {
+      if (badgeTimerRef.current !== null) {
+        window.clearTimeout(badgeTimerRef.current);
+        badgeTimerRef.current = null;
+      }
+      botRef.current?.cancelPending();
+      gameSeqRef.current += 1;
+      pendingBadgePlyRef.current = null;
+
+      setPlayerColor(nextColor);
+      setBotThinking(false);
+      setHintVisible(false);
+      setPendingPromo(null);
+      setBoardBadge(null);
+      setGameResult(null);
+      setAnalyses({});
+      setAnalyzingPly(null);
+      setViewPly(0);
+      setFollowingLive(true);
+      setPlies([{ ply: 0, fen: START_FEN, uci: null, san: null }]);
+      engineRef.current?.reset();
+    },
+    [playerColor],
+  );
+
+  // Bot move execution loop
+  useEffect(() => {
+    if (gameResult || plies.length === 0) return;
+    const latest = plies[plies.length - 1];
+    const turn: 'white' | 'black' = latest.fen.split(' ')[1] === 'b' ? 'black' : 'white';
+    if (turn === playerColor) return;
+
+    let cancelled = false;
+    setBotThinking(true);
+    setHintVisible(false);
+
+    const timer = window.setTimeout(async () => {
+      if (cancelled || !botRef.current) return;
+      const uci = await botRef.current.getMove(latest.fen, botElo);
+      if (cancelled || !uci) {
+        if (!cancelled) setBotThinking(false);
+        return;
+      }
+
+      try {
+        const chess = new Chess(latest.fen);
+        const move = chess.move({
+          from: uci.slice(0, 2),
+          to: uci.slice(2, 4),
+          promotion: uci.length > 4 ? uci[4] : undefined,
+        });
+        if (!move) {
+          setBotThinking(false);
+          return;
+        }
+        const nextRecord: PlyRecord = {
+          ply: latest.ply + 1,
+          fen: chess.fen(),
+          uci: `${move.from}${move.to}${move.promotion ?? ''}`,
+          san: move.san,
+        };
+        const term = evalTerminalState(chess, turn);
+        setPlies((prev) => [...prev, nextRecord]);
+        if (followingLiveRef.current) {
+          setViewPly(nextRecord.ply);
+        }
+        if (term) {
+          setGameResult(term);
+        }
+      } finally {
+        if (!cancelled) setBotThinking(false);
+      }
+    }, 320);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      botRef.current?.cancelPending();
+      setBotThinking(false);
+    };
+  }, [gameResult, plies, playerColor, botElo]);
+
+  const applyPlayerMove = useCallback(
+    (from: string, to: string, promotion?: string) => {
+      if (gameResult || botThinking) return;
+      const latest = plies[plies.length - 1];
+      if (!latest) return;
+      const turn: 'white' | 'black' = latest.fen.split(' ')[1] === 'b' ? 'black' : 'white';
+      if (turn !== playerColor) return;
+
+      try {
+        const chess = new Chess(latest.fen);
+        const move = chess.move({ from, to, promotion });
+        if (!move) return;
+
+        const nextPly = latest.ply + 1;
+        const nextRecord: PlyRecord = {
+          ply: nextPly,
+          fen: chess.fen(),
+          uci: `${move.from}${move.to}${move.promotion ?? ''}`,
+          san: move.san,
+        };
+        const term = evalTerminalState(chess, playerColor);
+
+        pendingBadgePlyRef.current = nextPly;
+        setHintVisible(false);
+        setPendingPromo(null);
+        setPlies((prev) => [...prev, nextRecord]);
+        setViewPly(nextPly);
+        setFollowingLive(true);
+        if (term) setGameResult(term);
+      } catch {
+        // ignore illegal move
+      }
+    },
+    [gameResult, botThinking, plies, playerColor],
+  );
+
+  const handleBoardMove = useCallback(
+    (from: string, to: string) => {
+      if (gameResult || !followingLive || botThinking) return;
+      const latest = plies[plies.length - 1];
+      if (!latest) return;
+      if (isPromotionMove(latest.fen, from, to)) {
+        setPendingPromo({ from, to });
+        return;
+      }
+      applyPlayerMove(from, to);
+    },
+    [gameResult, followingLive, botThinking, plies, applyPlayerMove],
+  );
+
+  const handleTakeback = useCallback(() => {
+    if (plies.length <= 1) return;
+    botRef.current?.cancelPending();
+    setBotThinking(false);
+    setHintVisible(false);
+    setPendingPromo(null);
+    setBoardBadge(null);
+    pendingBadgePlyRef.current = null;
+
+    const latest = plies[plies.length - 1];
+    const turn: 'white' | 'black' = latest.fen.split(' ')[1] === 'b' ? 'black' : 'white';
+    const stepsBack = turn === playerColor && plies.length >= 3 ? 2 : 1;
+    const nextPlies = plies.slice(0, plies.length - stepsBack);
+
+    setPlies(nextPlies);
+    setViewPly(nextPlies.length - 1);
+    setFollowingLive(true);
+    setGameResult(null);
+  }, [plies, playerColor]);
+
+  const classifications = useMemo(() => {
+    const result: Record<number, MoveClassification> = {};
+    for (let i = 1; i < plies.length; i++) {
+      const curr = plies[i];
+      const before = analyses[i - 1];
+      const after = analyses[i];
+      if (!curr.uci || !before?.final || !after?.final) continue;
+      const mover: 'white' | 'black' = i % 2 === 1 ? 'white' : 'black';
+      result[curr.ply] = classifyMove(curr.uci, mover, before, after);
+    }
+    return result;
+  }, [plies, analyses]);
+
+  useEffect(() => {
+    const pendingPly = pendingBadgePlyRef.current;
+    if (pendingPly === null) return;
+    const cls = classifications[pendingPly];
+    if (!cls) return;
+
+    pendingBadgePlyRef.current = null;
+    const moveRecord = plies[pendingPly];
+    setBoardBadge({
+      key: `mp-${gameSeqRef.current}-${pendingPly}`,
+      rating: cls.rating,
+      san: moveRecord?.san ?? moveRecord?.uci ?? null,
+    });
+
+    if (badgeTimerRef.current !== null) {
+      window.clearTimeout(badgeTimerRef.current);
+    }
+    badgeTimerRef.current = window.setTimeout(() => {
+      setBoardBadge(null);
+      badgeTimerRef.current = null;
+    }, 2400);
+  }, [classifications, plies]);
+
+  const latestPly = Math.max(0, plies.length - 1);
+  const activeRecord = plies[viewPly];
+  const currentFen = activeRecord?.fen ?? START_FEN;
+  const activeAnalysis = analyses[viewPly];
+  const liveAnalysis = analyses[latestPly];
+  const barEval = (followingLive ? liveAnalysis : activeAnalysis)?.eval;
+
+  const sideToMove: 'white' | 'black' =
+    currentFen.split(' ')[1] === 'b' ? 'black' : 'white';
+  const liveTurn: 'white' | 'black' =
+    (plies[latestPly]?.fen ?? START_FEN).split(' ')[1] === 'b' ? 'black' : 'white';
+
+  const canMove = !gameResult && followingLive && liveTurn === playerColor && !botThinking;
+  const dests = useMemo(
+    () => (canMove ? computeDests(currentFen) : undefined),
+    [canMove, currentFen],
+  );
+  const checkColor = useMemo(() => {
+    try {
+      const c = new Chess(currentFen);
+      return c.inCheck() ? sideToMove : false;
+    } catch {
+      return false;
+    }
+  }, [currentFen, sideToMove]);
+
+  const hintMoveUci = hintVisible ? (activeAnalysis?.bestMove ?? null) : null;
+  const hintSan = hintMoveUci ? uciMoveToSan(currentFen, hintMoveUci) : null;
+
+  const toggleCommentary = useCallback(() => {
+    setCommentaryEnabled((prev) => {
+      const next = !prev;
+      window.localStorage.setItem('lcc-commentary-enabled', String(next));
+      if (!next) setPreviewTargetPly(null);
+      return next;
+    });
+  }, []);
+
+  const activeCommentary = useMemo(() => {
+    if (!commentaryEnabled) return null;
+    return pickPracticeCommentary({
+      plies,
+      analyses,
+      classifications,
+      playerColor,
+      viewPly,
+      followingLive,
+      previewTargetPly,
+    });
+  }, [
+    commentaryEnabled,
+    plies,
+    analyses,
+    classifications,
+    playerColor,
+    viewPly,
+    followingLive,
+    previewTargetPly,
+  ]);
+
+  const handleSelectPly = useCallback(
+    (ply: number) => {
+      const clamped = Math.max(0, Math.min(latestPly, ply));
+      setViewPly(clamped);
+      setFollowingLive(clamped === latestPly);
+    },
+    [latestPly],
+  );
+
+  const whitePlayer =
+    playerColor === 'white'
+      ? { name: 'You' }
+      : { name: 'Coach Bot', rating: botElo };
+  const blackPlayer =
+    playerColor === 'black'
+      ? { name: 'You' }
+      : { name: 'Coach Bot', rating: botElo };
+
+  const topColor = playerColor === 'white' ? 'black' : 'white';
+  const bottomColor = playerColor;
+
+  return (
+    <div className="mobile-practice-stack">
+      <section className="practice-box">
+        <div className="practice-elo-row">
+          <label htmlFor="mobile-bot-elo-slider" className="practice-elo-label">
+            Bot: <strong>{botElo} Elo</strong>
+          </label>
+          <div className="practice-side-toggle">
+            <button
+              type="button"
+              className={`side-chip ${playerColor === 'white' ? 'side-active' : ''}`}
+              onClick={() => startNewGame('white')}
+            >
+              White
+            </button>
+            <button
+              type="button"
+              className={`side-chip ${playerColor === 'black' ? 'side-active' : ''}`}
+              onClick={() => startNewGame('black')}
+            >
+              Black
+            </button>
+          </div>
+        </div>
+
+        <input
+          id="mobile-bot-elo-slider"
+          type="range"
+          min={400}
+          max={2800}
+          step={50}
+          value={botElo}
+          onChange={(e) => setBotElo(Number(e.target.value))}
+          className="elo-slider"
+        />
+
+        <div className="elo-presets">
+          {ELO_PRESETS.map((p) => (
+            <button
+              key={p.elo}
+              type="button"
+              className={`elo-preset-btn ${botElo === p.elo ? 'elo-preset-active' : ''}`}
+              onClick={() => setBotElo(p.elo)}
+            >
+              {p.label} ({p.elo})
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {gameResult && (
+        <div className="game-result-banner play-result">{formatGameResult(gameResult)}</div>
+      )}
+
+      {!followingLive && (
+        <button
+          type="button"
+          className="history-banner mobile-history-banner"
+          onClick={() => handleSelectPly(latestPly)}
+        >
+          <Radio size={15} />
+          <span>Viewing move {viewPly} — Tap for Live</span>
+        </button>
+      )}
+
+      <div className="mobile-practice-board-row">
+        <EvalBar evalScore={barEval} orientation={playerColor} />
+
+        <div className="mobile-practice-board-col">
+          <PlayerBar
+            color={topColor}
+            player={topColor === 'white' ? whitePlayer : blackPlayer}
+            isTurn={!gameResult && sideToMove === topColor}
+            isWinner={gameResult?.winner === topColor}
+          />
+
+          <ChessBoard
+            fen={currentFen}
+            orientation={playerColor}
+            lastMoveUci={activeRecord?.uci ?? null}
+            bestMoveUci={activeAnalysis?.bestMove ?? null}
+            showBestMoveArrow={showBestMoveArrow}
+            badge={commentaryEnabled ? boardBadge : null}
+            enableBoardInput={true}
+            movableColor={canMove ? playerColor : undefined}
+            dests={dests}
+            checkColor={checkColor}
+            hintMoveUci={hintMoveUci}
+            commentaryShapes={activeCommentary?.shapes}
+            onMove={handleBoardMove}
+            pendingPromotion={pendingPromo}
+            onSelectPromotion={(piece) => {
+              if (!pendingPromo) return;
+              applyPlayerMove(pendingPromo.from, pendingPromo.to, piece);
+            }}
+          />
+
+          <PlayerBar
+            color={bottomColor}
+            player={bottomColor === 'white' ? whitePlayer : blackPlayer}
+            isTurn={!gameResult && sideToMove === bottomColor}
+            isWinner={gameResult?.winner === bottomColor}
+          />
+        </div>
+      </div>
+
+      <section className="practice-box">
+        <div className="mobile-practice-actions">
+          <button
+            type="button"
+            className={`btn btn-secondary btn-sm ${hintVisible ? 'btn-hint-active' : ''}`}
+            disabled={Boolean(gameResult) || botThinking || !followingLive}
+            onClick={() => setHintVisible((v) => !v)}
+          >
+            <Lightbulb size={15} />
+            <span>{hintVisible ? 'Hide Hint' : 'Hint'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={plies.length <= 1}
+            onClick={handleTakeback}
+          >
+            <RotateCcw size={15} />
+            <span>Takeback</span>
+          </button>
+
+          <button
+            type="button"
+            className={`btn btn-ghost btn-sm ${showBestMoveArrow ? 'btn-active' : ''}`}
+            onClick={() => setShowBestMoveArrow((v) => !v)}
+            title="Always show best move arrow"
+          >
+            {showBestMoveArrow ? <Eye size={15} /> : <EyeOff size={15} />}
+            <span>Best</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => startNewGame(playerColor)}
+          >
+            <Plus size={15} />
+            <span>New</span>
+          </button>
+        </div>
+
+        {hintVisible && (
+          <div className="practice-hint-banner">
+            <Lightbulb size={15} />
+            <span>
+              {hintSan ? `Suggested move: ${hintSan}` : 'Calculating best hint...'}
+            </span>
+          </div>
+        )}
+
+        {botThinking && (
+          <div className="practice-thinking">Coach Bot ({botElo}) is thinking...</div>
+        )}
+
+        <button
+          type="button"
+          className={`btn btn-secondary btn-sm commentary-toggle-row ${commentaryEnabled ? 'btn-commentary-active' : ''}`}
+          aria-pressed={commentaryEnabled}
+          onClick={toggleCommentary}
+        >
+          <MessageSquareText size={15} />
+          <span>Commentary: {commentaryEnabled ? 'ON (Learning)' : 'OFF (Play Only)'}</span>
+        </button>
+
+        {activeCommentary && (
+          <CommentaryCard
+            commentary={activeCommentary}
+            viewingBeforeMove={viewPly === activeCommentary.ply - 1}
+            onInspectBefore={() => {
+              setPreviewTargetPly(activeCommentary.ply);
+              handleSelectPly(activeCommentary.ply - 1);
+            }}
+            onBackToAfter={() => {
+              setPreviewTargetPly(null);
+              handleSelectPly(latestPly);
+            }}
+          />
+        )}
+
+        <div className="engine-strip">
+          <Cpu size={14} />
+          <span>
+            {analyzingPly !== null
+              ? `Analyzing ply ${analyzingPly}...`
+              : `Analyzed ${plies.length} position${plies.length === 1 ? '' : 's'}`}
+          </span>
+          <span className="engine-eval-chip">
+            {formatEval(activeAnalysis?.eval)}
+            {activeAnalysis ? ` d${activeAnalysis.depth}` : ''}
+          </span>
+        </div>
+      </section>
+
+      <AccuracyPanel
+        plies={plies}
+        classifications={classifications}
+        whiteName={whitePlayer.name}
+        blackName={blackPlayer.name}
+      />
+
+      <EvalGraph
+        plies={plies}
+        analyses={analyses}
+        classifications={classifications}
+        viewPly={viewPly}
+        onSelectPly={handleSelectPly}
+      />
+
+      <MoveList
+        plies={plies}
+        classifications={classifications}
+        viewPly={viewPly}
+        followingLive={followingLive}
+        onSelectPly={handleSelectPly}
+      />
+    </div>
+  );
+}
