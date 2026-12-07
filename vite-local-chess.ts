@@ -1,6 +1,6 @@
 import os from 'node:os';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Plugin, ViteDevServer } from 'vite';
+import type { Plugin, PreviewServer, ViteDevServer } from 'vite';
 import { Chess } from 'chess.js';
 
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -204,9 +204,7 @@ export function localChessPlugin(): Plugin {
     broadcast();
   };
 
-  return {
-    name: 'local-chess-server',
-    configureServer(server: ViteDevServer) {
+  const attachServer = (server: ViteDevServer | PreviewServer): void => {
       const keepaliveTimer = setInterval(() => {
         for (const client of clients) {
           try {
@@ -478,6 +476,15 @@ export function localChessPlugin(): Plugin {
           sendJson(res, 400, { error: message });
         }
       });
+  };
+
+  return {
+    name: 'local-chess-server',
+    configureServer(server: ViteDevServer) {
+      attachServer(server);
+    },
+    configurePreviewServer(server: PreviewServer) {
+      attachServer(server);
     },
   };
 }
