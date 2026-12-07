@@ -1,5 +1,12 @@
 import type { MoveCommentary } from './commentary';
 
+export type AiCoachModel = 'deepseek-flash' | 'deepseek-v4-pro';
+
+export const AI_MODEL_LABELS: Record<AiCoachModel, string> = {
+  'deepseek-flash': 'V4.1 Flash',
+  'deepseek-v4-pro': 'V4 Pro',
+};
+
 export interface AiCommentaryResult {
   why: string;
   betterMove: string | null;
@@ -8,19 +15,32 @@ export interface AiCommentaryResult {
 const aiCache = new Map<string, AiCommentaryResult>();
 const inFlight = new Map<string, Promise<AiCommentaryResult | null>>();
 
-export function getCommentaryCacheKey(c: MoveCommentary): string {
-  return `${c.beforeFen}|${c.playedUci}|${c.rating}|${c.betterLineSan ?? ''}|${c.refutationLineSan ?? ''}`;
+export function getStoredAiModel(): AiCoachModel {
+  try {
+    const raw = window.localStorage.getItem('lcc-ai-model');
+    return raw === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash';
+  } catch {
+    return 'deepseek-flash';
+  }
 }
 
-export function getCachedAiCommentary(c: MoveCommentary): AiCommentaryResult | null {
-  return aiCache.get(getCommentaryCacheKey(c)) ?? null;
+export function getCommentaryCacheKey(c: MoveCommentary, model: AiCoachModel): string {
+  return `${model}|${c.beforeFen}|${c.playedUci}|${c.rating}|${c.betterLineSan ?? ''}|${c.refutationLineSan ?? ''}`;
+}
+
+export function getCachedAiCommentary(
+  c: MoveCommentary,
+  model: AiCoachModel,
+): AiCommentaryResult | null {
+  return aiCache.get(getCommentaryCacheKey(c, model)) ?? null;
 }
 
 export async function fetchAiCommentary(
   c: MoveCommentary,
+  model: AiCoachModel,
   signal?: AbortSignal,
 ): Promise<AiCommentaryResult | null> {
-  const key = getCommentaryCacheKey(c);
+  const key = getCommentaryCacheKey(c, model);
   const cached = aiCache.get(key);
   if (cached) return cached;
 
@@ -32,6 +52,7 @@ export async function fetchAiCommentary(
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            model,
             mover: c.mover,
             moveNumber: c.moveNumber,
             san: c.san,

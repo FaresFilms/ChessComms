@@ -1343,6 +1343,22 @@ body {
   color: var(--text);
 }
 
+.commentary-loading,
+.commentary-error {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.4;
+  font-style: italic;
+}
+
+.commentary-loading {
+  color: var(--muted);
+}
+
+.commentary-error {
+  color: #fca5a5;
+}
+
 .commentary-better,
 .commentary-refutation {
   font-size: 0.82rem;

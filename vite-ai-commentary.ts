@@ -3,7 +3,10 @@ import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin, PreviewServer, ViteDevServer } from 'vite';
 
+type AiCoachModel = 'deepseek-flash' | 'deepseek-v4-pro';
+
 interface CommentaryRequestBody {
+  model?: string;
   mover?: string;
   moveNumber?: number;
   san?: string;
@@ -24,8 +27,13 @@ interface AiCommentaryPayload {
 }
 
 const MAX_CACHE_ENTRIES = 500;
-const REQUEST_TIMEOUT_MS = 12000;
+const FLASH_TIMEOUT_MS = 15000;
+const PRO_TIMEOUT_MS = 35000;
 const responseCache = new Map<string, AiCommentaryPayload>();
+
+function resolveModel(raw: unknown): AiCoachModel {
+  return raw === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash';
+}
 
 function getDeepSeekApiKey(): string | null {
   const fromEnv = process.env.DEEPSEEK_API_KEY?.trim();
@@ -105,7 +113,8 @@ Strict rules:
 2. Do NOT exaggerate minor inaccuracies! If a move is "best", "excellent", or "good", briefly praise its chess purpose. If it is a small "inaccuracy" (like a slightly passive developing move), honestly say it's playable/solid and calmly explain the slight edge of Stockfish's idea rather than scaring the player with opponent routine moves.
 3. For "mistake" or "blunder", clearly explain the concrete tactical or positional reason (e.g., center fork trick, pin, deflection, losing control of a key square, dropping a piece) using the actual Stockfish refutation line.
 4. Keep "why" to 1-2 crisp sentences (max ~38 words) and "betterMove" to 1 short sentence (max ~24 words, or null if rating is "best").
-5. Respond ONLY with valid JSON: {"why": string, "betterMove": string | null}.`;
+5. Respond ONLY with a valid JSON object matching this exact format:
+{"why": "1-2 sentence explanation of the move.", "betterMove": "1 sentence explaining the better move, or null if rating is best."}`;
 
 export function aiCommentaryPlugin(): Plugin {
   const attachServer = (server: ViteDevServer | PreviewServer): void => {
@@ -135,12 +144,13 @@ export function aiCommentaryPlugin(): Plugin {
           return;
         }
 
+        const model = resolveModel(body.model);
         const betterLineSan =
           typeof body.betterLineSan === 'string' ? body.betterLineSan.trim() : null;
         const refutationLineSan =
           typeof body.refutationLineSan === 'string' ? body.refutationLineSan.trim() : null;
 
-        const cacheKey = `${beforeFen}|${playedUci}|${rating}|${betterLineSan ?? ''}|${refutationLineSan ?? ''}`;
+        const cacheKey = `${model}|${beforeFen}|${playedUci}|${rating}|${betterLineSan ?? ''}|${refutationLineSan ?? ''}`;
         const cached = responseCache.get(cacheKey);
         if (cached) {
           sendJson(res, 200, cached);
@@ -166,7 +176,33 @@ export function aiCommentaryPlugin(): Plugin {
           .join('\n');
 
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+        const timeoutMs = model === 'deepseek-v4-pro' ? PRO_TIMEOUT_MS : FLASH_TIMEOUT_MS;
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+        const upstreamBody =
+          model === 'deepseek-v4-pro'
+            ? {
+                model: 'deepseek-v4-pro',
+                thinking: { type: 'enabled' },
+                reasoning_effort: 'low',
+                max_tokens: 1500,
+                response_format: { type: 'json_object' },
+                messages: [
+                  { role: 'system', content: SYSTEM_PROMPT },
+                  { role: 'user', content: userPrompt },
+                ],
+              }
+            : {
+                model: 'deepseek-flash',
+                thinking: { type: 'disabled' },
+                temperature: 0.2,
+                max_tokens: 240,
+                response_format: { type: 'json_object' },
+                messages: [
+                  { role: 'system', content: SYSTEM_PROMPT },
+                  { role: 'user', content: userPrompt },
+                ],
+              };
 
         try {
           const upstream = await fetch('https://api.deepseek.com/chat/completions', {
@@ -175,16 +211,7 @@ export function aiCommentaryPlugin(): Plugin {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${apiKey}`,
             },
-            body: JSON.stringify({
-              model: 'deepseek-chat',
-              temperature: 0.2,
-              max_tokens: 220,
-              response_format: { type: 'json_object' },
-              messages: [
-                { role: 'system', content: SYSTEM_PROMPT },
-                { role: 'user', content: userPrompt },
-              ],
-            }),
+            body: JSON.stringify(upstreamBody),
             signal: controller.signal,
           });
 

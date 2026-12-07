@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Eye, Sparkles } from 'lucide-react';
 import {
+  AI_MODEL_LABELS,
   fetchAiCommentary,
   getCachedAiCommentary,
   getCommentaryCacheKey,
+  type AiCoachModel,
   type AiCommentaryResult,
 } from '../analysis/aiCommentary';
 import { RATING_META } from '../analysis/classify';
@@ -11,6 +13,7 @@ import type { MoveCommentary } from '../analysis/commentary';
 
 interface CommentaryCardProps {
   commentary: MoveCommentary;
+  aiModel: AiCoachModel;
   viewingBeforeMove: boolean;
   onInspectBefore: () => void;
   onBackToAfter: () => void;
@@ -18,23 +21,24 @@ interface CommentaryCardProps {
 
 export function CommentaryCard({
   commentary,
+  aiModel,
   viewingBeforeMove,
   onInspectBefore,
   onBackToAfter,
 }: CommentaryCardProps) {
   const meta = RATING_META[commentary.rating];
-  const cacheKey = getCommentaryCacheKey(commentary);
+  const cacheKey = getCommentaryCacheKey(commentary, aiModel);
   const [aiState, setAiState] = useState<{
     key: string;
     result: AiCommentaryResult | null;
     loading: boolean;
   }>(() => {
-    const cached = getCachedAiCommentary(commentary);
+    const cached = getCachedAiCommentary(commentary, aiModel);
     return { key: cacheKey, result: cached, loading: !cached };
   });
 
   useEffect(() => {
-    const cached = getCachedAiCommentary(commentary);
+    const cached = getCachedAiCommentary(commentary, aiModel);
     if (cached) {
       setAiState({ key: cacheKey, result: cached, loading: false });
       return;
@@ -43,7 +47,7 @@ export function CommentaryCard({
     const controller = new AbortController();
     setAiState({ key: cacheKey, result: null, loading: true });
 
-    void fetchAiCommentary(commentary, controller.signal).then((res) => {
+    void fetchAiCommentary(commentary, aiModel, controller.signal).then((res) => {
       if (controller.signal.aborted) return;
       setAiState({ key: cacheKey, result: res, loading: false });
     });
@@ -51,17 +55,13 @@ export function CommentaryCard({
     return () => {
       controller.abort();
     };
-  }, [cacheKey, commentary]);
+  }, [cacheKey, commentary, aiModel]);
 
   const activeAi = aiState.key === cacheKey ? aiState.result : null;
-  const aiLoading = aiState.key === cacheKey ? aiState.loading : false;
-  const displayWhy = activeAi?.why ?? commentary.why;
-  const displayBetterMove =
-    commentary.rating === 'best'
-      ? null
-      : activeAi
-        ? activeAi.betterMove
-        : commentary.betterMove;
+  const aiLoading = aiState.key === cacheKey ? aiState.loading : true;
+  const modelLabel = AI_MODEL_LABELS[aiModel];
+  const showBetter =
+    commentary.rating !== 'best' && Boolean(activeAi?.betterMove);
 
   return (
     <div
@@ -79,25 +79,31 @@ export function CommentaryCard({
           {commentary.moveNumber}
           {commentary.mover === 'white' ? '.' : '...'} {commentary.san}
         </span>
-        {(activeAi || aiLoading) && (
-          <span
-            className={`coach-ai-badge ${activeAi ? 'coach-ai-ready' : 'coach-ai-loading'}`}
-          >
-            <Sparkles size={11} />
-            <span>{activeAi ? 'AI Coach' : 'AI thinking...'}</span>
-          </span>
-        )}
+        <span
+          className={`coach-ai-badge ${activeAi ? 'coach-ai-ready' : 'coach-ai-loading'}`}
+        >
+          <Sparkles size={11} />
+          <span>{modelLabel}</span>
+        </span>
         <span className="coach-winloss">
           {commentary.evalBeforeText} → {commentary.evalAfterText}
         </span>
       </div>
 
-      <p className="commentary-why">{displayWhy}</p>
+      {aiLoading ? (
+        <p className="commentary-loading">
+          DeepSeek {modelLabel} is analyzing this move...
+        </p>
+      ) : activeAi ? (
+        <p className="commentary-why">{activeAi.why}</p>
+      ) : (
+        <p className="commentary-error">AI commentary unavailable right now.</p>
+      )}
 
-      {displayBetterMove && (
+      {showBetter && activeAi?.betterMove && (
         <div className="commentary-better">
           <span className="commentary-better-title">Better:</span>{' '}
-          <span>{displayBetterMove}</span>
+          <span>{activeAi.betterMove}</span>
           {commentary.betterLineSan && (
             <code className="commentary-pv">{commentary.betterLineSan}</code>
           )}
@@ -131,7 +137,7 @@ export function CommentaryCard({
         </div>
       )}
 
-      {(displayBetterMove || (commentary.rating !== 'best' && commentary.betterLineSan)) && (
+      {commentary.rating !== 'best' && Boolean(commentary.betterLineSan || activeAi?.betterMove) && (
         <div className="commentary-footer">
           <button
             type="button"

@@ -21,6 +21,10 @@ import {
   START_FEN,
   uciMoveToSan,
 } from '../analysis/chessHelpers';
+import {
+  getStoredAiModel,
+  type AiCoachModel,
+} from '../analysis/aiCommentary';
 import { classifyMove, formatEval } from '../analysis/classify';
 import { pickPracticeCommentary } from '../analysis/commentary';
 import { StockfishBot } from '../engine/bot';
@@ -50,6 +54,11 @@ export function MobilePracticeView() {
   const [commentaryEnabled, setCommentaryEnabled] = useState(() => {
     return window.localStorage.getItem('lcc-commentary-enabled') !== 'false';
   });
+  const [aiModel, setAiModel] = useState<AiCoachModel>(() => getStoredAiModel());
+  const updateAiModel = useCallback((next: AiCoachModel) => {
+    setAiModel(next);
+    window.localStorage.setItem('lcc-ai-model', next);
+  }, []);
   const [previewTargetPly, setPreviewTargetPly] = useState<number | null>(null);
   const [showBestMoveArrow, setShowBestMoveArrow] = useState(false);
   const [pendingPromo, setPendingPromo] = useState<{ from: string; to: string } | null>(
@@ -438,6 +447,28 @@ export function MobilePracticeView() {
                 </button>
               ))}
             </div>
+
+            <div className="practice-elo-row">
+              <span className="practice-elo-label">
+                AI Coach: <strong>{aiModel === 'deepseek-v4-pro' ? 'V4 Pro' : 'V4.1 Flash'}</strong>
+              </span>
+              <div className="practice-side-toggle">
+                <button
+                  type="button"
+                  className={`side-chip ${aiModel === 'deepseek-flash' ? 'side-active' : ''}`}
+                  onClick={() => updateAiModel('deepseek-flash')}
+                >
+                  V4.1 Flash
+                </button>
+                <button
+                  type="button"
+                  className={`side-chip ${aiModel === 'deepseek-v4-pro' ? 'side-active' : ''}`}
+                  onClick={() => updateAiModel('deepseek-v4-pro')}
+                >
+                  V4 Pro
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </section>
@@ -577,6 +608,7 @@ export function MobilePracticeView() {
         {activeCommentary && (
           <CommentaryCard
             commentary={activeCommentary}
+            aiModel={aiModel}
             viewingBeforeMove={viewPly === activeCommentary.ply - 1}
             onInspectBefore={() => {
               setPreviewTargetPly(activeCommentary.ply);
