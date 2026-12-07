@@ -262,7 +262,10 @@ export function localChessPlugin(): Plugin {
                 ? addr.port
                 : server.config.server.port || 5173;
             const ips = getLanIps();
-            const lanUrls = ips.map((ip) => `http://${ip}:${port}/play`);
+            const publicUrl = process.env.PUBLIC_URL?.replace(/\/+$/, '');
+            const lanUrls = publicUrl
+              ? [`${publicUrl}/play`]
+              : ips.map((ip) => `http://${ip}:${port}/play`);
             sendJson(res, 200, { port, lanUrls });
             return;
           }
