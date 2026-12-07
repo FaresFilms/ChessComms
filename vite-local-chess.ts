@@ -1,6 +1,6 @@
 import os from 'node:os';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Plugin, ViteDevServer } from 'vite';
+import type { Plugin, PreviewServer, ViteDevServer } from 'vite';
 import { Chess } from 'chess.js';
 
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -204,9 +204,7 @@ export function localChessPlugin(): Plugin {
     broadcast();
   };
 
-  return {
-    name: 'local-chess-server',
-    configureServer(server: ViteDevServer) {
+  const attach = (server: ViteDevServer | PreviewServer) => {
       const keepaliveTimer = setInterval(() => {
         for (const client of clients) {
           try {
@@ -261,8 +259,10 @@ export function localChessPlugin(): Plugin {
               addr && typeof addr === 'object'
                 ? addr.port
                 : server.config.server.port || 5173;
-            const ips = getLanIps();
-            const lanUrls = ips.map((ip) => `http://${ip}:${port}/play`);
+            const publicUrl = process.env.PUBLIC_URL?.replace(/\/+$/, '');
+            const lanUrls = publicUrl
+              ? [`${publicUrl}/play`]
+              : getLanIps().map((ip) => `http://${ip}:${port}/play`);
             sendJson(res, 200, { port, lanUrls });
             return;
           }
@@ -475,6 +475,11 @@ export function localChessPlugin(): Plugin {
           sendJson(res, 400, { error: message });
         }
       });
-    },
+  };
+
+  return {
+    name: 'local-chess-server',
+    configureServer: attach,
+    configurePreviewServer: attach,
   };
 }
