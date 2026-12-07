@@ -1,4 +1,11 @@
-import { Eye } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Eye, Sparkles } from 'lucide-react';
+import {
+  fetchAiCommentary,
+  getCachedAiCommentary,
+  getCommentaryCacheKey,
+  type AiCommentaryResult,
+} from '../analysis/aiCommentary';
 import { RATING_META } from '../analysis/classify';
 import type { MoveCommentary } from '../analysis/commentary';
 
@@ -16,6 +23,45 @@ export function CommentaryCard({
   onBackToAfter,
 }: CommentaryCardProps) {
   const meta = RATING_META[commentary.rating];
+  const cacheKey = getCommentaryCacheKey(commentary);
+  const [aiState, setAiState] = useState<{
+    key: string;
+    result: AiCommentaryResult | null;
+    loading: boolean;
+  }>(() => {
+    const cached = getCachedAiCommentary(commentary);
+    return { key: cacheKey, result: cached, loading: !cached };
+  });
+
+  useEffect(() => {
+    const cached = getCachedAiCommentary(commentary);
+    if (cached) {
+      setAiState({ key: cacheKey, result: cached, loading: false });
+      return;
+    }
+
+    const controller = new AbortController();
+    setAiState({ key: cacheKey, result: null, loading: true });
+
+    void fetchAiCommentary(commentary, controller.signal).then((res) => {
+      if (controller.signal.aborted) return;
+      setAiState({ key: cacheKey, result: res, loading: false });
+    });
+
+    return () => {
+      controller.abort();
+    };
+  }, [cacheKey, commentary]);
+
+  const activeAi = aiState.key === cacheKey ? aiState.result : null;
+  const aiLoading = aiState.key === cacheKey ? aiState.loading : false;
+  const displayWhy = activeAi?.why ?? commentary.why;
+  const displayBetterMove =
+    commentary.rating === 'best'
+      ? null
+      : activeAi
+        ? activeAi.betterMove
+        : commentary.betterMove;
 
   return (
     <div
@@ -33,17 +79,25 @@ export function CommentaryCard({
           {commentary.moveNumber}
           {commentary.mover === 'white' ? '.' : '...'} {commentary.san}
         </span>
+        {(activeAi || aiLoading) && (
+          <span
+            className={`coach-ai-badge ${activeAi ? 'coach-ai-ready' : 'coach-ai-loading'}`}
+          >
+            <Sparkles size={11} />
+            <span>{activeAi ? 'AI Coach' : 'AI thinking...'}</span>
+          </span>
+        )}
         <span className="coach-winloss">
           {commentary.evalBeforeText} → {commentary.evalAfterText}
         </span>
       </div>
 
-      <p className="commentary-why">{commentary.why}</p>
+      <p className="commentary-why">{displayWhy}</p>
 
-      {commentary.betterMove && (
+      {displayBetterMove && (
         <div className="commentary-better">
           <span className="commentary-better-title">Better:</span>{' '}
-          <span>{commentary.betterMove}</span>
+          <span>{displayBetterMove}</span>
           {commentary.betterLineSan && (
             <code className="commentary-pv">{commentary.betterLineSan}</code>
           )}
@@ -77,7 +131,7 @@ export function CommentaryCard({
         </div>
       )}
 
-      {commentary.betterMove && (
+      {(displayBetterMove || (commentary.rating !== 'best' && commentary.betterLineSan)) && (
         <div className="commentary-footer">
           <button
             type="button"

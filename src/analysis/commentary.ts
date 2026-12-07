@@ -24,6 +24,9 @@ export interface MoveCommentary {
   followUpNote: string | null;
   evalBeforeText: string;
   evalAfterText: string;
+  beforeFen: string;
+  afterFen: string;
+  playedUci: string;
   afterShapes: DrawShape[];
   previewShapes: DrawShape[];
   previewLineSans: string[];
@@ -686,6 +689,9 @@ export function generateMoveCommentary(params: {
     followUpNote,
     evalBeforeText,
     evalAfterText,
+    beforeFen: beforeRecord.fen,
+    afterFen: moveRecord.fen,
+    playedUci: moveRecord.uci,
     afterShapes,
     previewShapes,
     previewLineSans,

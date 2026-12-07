@@ -12,5 +12,5 @@
     "noEmit": true,
     "strict": true
   },
-  "include": ["vite.config.ts", "vite-local-chess.ts"]
+  "include": ["vite.config.ts", "vite-local-chess.ts", "vite-ai-commentary.ts"]
 }
