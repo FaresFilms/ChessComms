@@ -42,7 +42,7 @@ interface AiHintPayload {
 
 const MAX_CACHE_ENTRIES = 500;
 const FLASH_TIMEOUT_MS = 25000;
-const PRO_TIMEOUT_MS = 40000;
+const PRO_TIMEOUT_MS = 45000;
 const responseCache = new Map<string, AiCommentaryPayload>();
 const hintCache = new Map<string, AiHintPayload>();
 
@@ -53,6 +53,15 @@ const PIECE_NAMES: Record<string, string> = {
   r: 'rook',
   q: 'queen',
   k: 'king',
+};
+
+const NAME_TO_CHAR: Record<string, string> = {
+  pawn: 'p',
+  knight: 'n',
+  bishop: 'b',
+  rook: 'r',
+  queen: 'q',
+  king: 'k',
 };
 
 const PIECE_VALUES: Record<string, number> = {
@@ -194,6 +203,24 @@ function describeMoveFact(beforeFen: string, playedUci: string): string {
     const attackersOnTo = chess.attackers(move.to as Square, oppColor);
     const defendersOnTo = chess.attackers(move.to as Square, move.color);
 
+    // Compute exact enemy pieces attacked and friendly pieces defended by the moved piece
+    const directAttacks: string[] = [];
+    const directDefenses: string[] = [];
+    for (const row of chess.board()) {
+      for (const sq of row) {
+        if (!sq || sq.square === move.to) continue;
+        const rayAttackers = chess.attackers(sq.square, move.color);
+        if (!rayAttackers.includes(move.to as Square)) continue;
+        const owner = sq.color === 'w' ? 'White' : 'Black';
+        const targetLabel = `${owner} ${PIECE_NAMES[sq.type]}@${sq.square}`;
+        if (sq.color !== move.color) {
+          directAttacks.push(targetLabel);
+        } else {
+          directDefenses.push(targetLabel);
+        }
+      }
+    }
+
     const lines = [
       `Move event: ${details.join('; ')}.`,
       `Material after move: White ${matAfter.white} vs Black ${matAfter.black} (${balAfter}; was White ${matBefore.white} vs Black ${matBefore.black}).`,
@@ -205,6 +232,12 @@ function describeMoveFact(beforeFen: string, playedUci: string): string {
         defendersOnTo.length > 0
           ? `defended by ${describeSquareList(chess, defendersOnTo)}`
           : 'UNDEFENDED'
+      }.`,
+      `Moved piece (${pieceName}@${move.to}) directly attacks enemy pieces: ${
+        directAttacks.length > 0 ? directAttacks.join(', ') : 'none'
+      }.`,
+      `Moved piece (${pieceName}@${move.to}) directly defends friendly pieces: ${
+        directDefenses.length > 0 ? directDefenses.join(', ') : 'none'
       }.`,
     ];
     return lines.join('\n');
@@ -223,12 +256,15 @@ function annotateSanLine(startFen: string, sanLine: string | null): string | nul
 
     for (let i = 0; i < tokens.length; i++) {
       const tok = tokens[i];
+      const moveNum = chess.moveNumber();
+      const turn = chess.turn();
       const move = chess.move(tok);
       if (!move) break;
       const mover = move.color === 'w' ? 'White' : 'Black';
       const opp = move.color === 'w' ? 'Black' : 'White';
       const pieceName = PIECE_NAMES[move.piece] ?? 'piece';
-      let desc = `${i + 1}. ${move.san} (${mover} ${pieceName} ${move.from}->${move.to}`;
+      const prefix = turn === 'w' ? `${moveNum}.` : `${moveNum}...`;
+      let desc = `${prefix} ${move.san} (${mover} ${pieceName} ${move.from}->${move.to}`;
       if (move.captured) {
         desc += ` captures ${opp} ${PIECE_NAMES[move.captured]}@${move.to}`;
       }
@@ -251,6 +287,105 @@ function annotateSanLine(startFen: string, sanLine: string | null): string | nul
     return `${steps.join(' -> ')}\n  End-of-line material: White ${matEnd.white} vs Black ${matEnd.black} (${balEnd}; started ${matStart.white} vs ${matStart.black})`;
   } catch {
     return sanLine;
+  }
+}
+
+function buildPvBoards(startFen: string, sanLine: string | null): Chess[] {
+  const boards: Chess[] = [];
+  if (!sanLine || !sanLine.trim()) return boards;
+  try {
+    const chess = new Chess(startFen);
+    const tokens = sanLine.trim().split(/\s+/).slice(0, 4);
+    for (const tok of tokens) {
+      const m = chess.move(tok);
+      if (!m) break;
+      boards.push(new Chess(chess.fen()));
+    }
+  } catch {
+    // ignore invalid PV
+  }
+  return boards;
+}
+
+function findHallucinations(
+  text: string,
+  beforeFen: string,
+  afterFen: string,
+  betterLineSan: string | null,
+  refutationLineSan: string | null,
+): string[] {
+  const errors: string[] = [];
+  const seen = new Set<string>();
+  let beforeChess: Chess;
+  let afterChess: Chess;
+  try {
+    beforeChess = new Chess(beforeFen);
+    afterChess = new Chess(afterFen);
+  } catch {
+    return errors;
+  }
+
+  const boards: Chess[] = [
+    beforeChess,
+    afterChess,
+    ...buildPvBoards(beforeFen, betterLineSan),
+    ...buildPvBoards(afterFen, refutationLineSan),
+  ];
+
+  const checkClaim = (rawMatch: string, sqRaw: string, pieceRaw: string): void => {
+    const sq = sqRaw.toLowerCase() as Square;
+    const pieceName = pieceRaw.toLowerCase();
+    const pieceChar = NAME_TO_CHAR[pieceName];
+    if (!pieceChar) return;
+
+    const exists = boards.some((b) => b.get(sq)?.type === pieceChar);
+    if (exists) return;
+
+    const key = `${sq}:${pieceChar}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+
+    const actualAfter = afterChess.get(sq);
+    const actualDesc = actualAfter
+      ? `a ${actualAfter.color === 'w' ? 'White' : 'Black'} ${PIECE_NAMES[actualAfter.type]}`
+      : 'EMPTY';
+    errors.push(
+      `You wrote "${rawMatch}", but square ${sq} is ${actualDesc} (there is NO ${pieceName} on ${sq}).`,
+    );
+  };
+
+  const patternA = /\b([a-h][1-8])[- ]+(pawn|knight|bishop|rook|queen|king)s?\b/gi;
+  const patternB = /\b(pawn|knight|bishop|rook|queen|king)\s+(?:on|at)\s+([a-h][1-8])\b/gi;
+
+  for (const m of text.matchAll(patternA)) {
+    checkClaim(m[0], m[1], m[2]);
+  }
+  for (const m of text.matchAll(patternB)) {
+    checkClaim(m[0], m[2], m[1]);
+  }
+
+  return errors;
+}
+
+function parseJsonPayload(rawContent: string): Record<string, unknown> | null {
+  const trimmed = rawContent.trim();
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(unfenced) as Record<string, unknown>;
+  } catch {
+    const start = unfenced.indexOf('{');
+    const end = unfenced.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      try {
+        return JSON.parse(unfenced.slice(start, end + 1)) as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    }
+    return null;
   }
 }
 
@@ -340,80 +475,85 @@ async function callDeepSeekJson(params: {
 }): Promise<Record<string, unknown> | null> {
   const { apiKey, model, systemPrompt, userPrompt, flashMaxTokens, proMaxTokens } = params;
 
-  const controller = new AbortController();
-  const timeoutMs = model === 'deepseek-v4-pro' ? PRO_TIMEOUT_MS : FLASH_TIMEOUT_MS;
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const invokeOnce = async (targetModel: AiCoachModel): Promise<Record<string, unknown> | null> => {
+    const controller = new AbortController();
+    const timeoutMs = targetModel === 'deepseek-v4-pro' ? PRO_TIMEOUT_MS : FLASH_TIMEOUT_MS;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-  const upstreamBody =
-    model === 'deepseek-v4-pro'
-      ? {
-          model: 'deepseek-v4-pro',
-          thinking: { type: 'enabled' },
-          reasoning_effort: 'low',
-          max_tokens: proMaxTokens,
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-        }
-      : {
-          model: 'deepseek-flash',
-          thinking: { type: 'enabled' },
-          reasoning_effort: 'low',
-          max_tokens: flashMaxTokens,
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-        };
-
-  try {
-    const upstream = await fetch('https://api.deepseek.com/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify(upstreamBody),
-      signal: controller.signal,
-    });
-
-    if (!upstream.ok) {
-      console.warn(`[ai-commentary] DeepSeek upstream HTTP ${upstream.status}`);
-      return null;
-    }
-
-    const data = (await upstream.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+    const upstreamBody = {
+      model: targetModel,
+      thinking: { type: 'enabled' },
+      reasoning_effort: 'low',
+      max_tokens: targetModel === 'deepseek-v4-pro' ? proMaxTokens : flashMaxTokens,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
     };
-    const rawContent = data.choices?.[0]?.message?.content;
-    if (typeof rawContent !== 'string' || !rawContent.trim()) {
-      return null;
-    }
 
-    return JSON.parse(rawContent) as Record<string, unknown>;
-  } finally {
-    clearTimeout(timer);
+    try {
+      const upstream = await fetch('https://api.deepseek.com/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(upstreamBody),
+        signal: controller.signal,
+      });
+
+      if (!upstream.ok) {
+        console.warn(`[ai-commentary] DeepSeek (${targetModel}) HTTP ${upstream.status}`);
+        return null;
+      }
+
+      const data = (await upstream.json()) as {
+        choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
+      };
+      const rawContent = data.choices?.[0]?.message?.content;
+      if (typeof rawContent !== 'string' || !rawContent.trim()) {
+        console.warn(
+          `[ai-commentary] DeepSeek (${targetModel}) empty content (finish=${data.choices?.[0]?.finish_reason ?? 'unknown'})`,
+        );
+        return null;
+      }
+
+      return parseJsonPayload(rawContent);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'request error';
+      console.warn(`[ai-commentary] DeepSeek (${targetModel}) failed: ${msg}`);
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const primary = await invokeOnce(model);
+  if (primary) return primary;
+
+  if (model === 'deepseek-v4-pro') {
+    console.warn('[ai-commentary] Falling back to deepseek-flash after deepseek-v4-pro failure');
+    return invokeOnce('deepseek-flash');
   }
+  return null;
 }
 
 const SYSTEM_PROMPT = `You are a thorough, honest, insightful chess coach explaining a move analyzed by Stockfish.
 Strict accuracy & grounding rules (CRITICAL):
-1. Treat the VERIFIED BOARD FACT SHEET as absolute truth. NEVER mention a piece on a square where it does not exist in the Fact Sheet (e.g., do not say "c8-rook" if the rooks are on a8 and d8).
-2. NEVER mislabel material trades! Look at the exact captured pieces and end-of-line material in the Fact Sheet:
+1. Treat the VERIFIED BOARD FACT SHEET as absolute truth. NEVER mention a piece on a square where it does not exist in the Fact Sheet (e.g., do not say "f7 pawn" if f7 is empty, or "c8-rook" if rooks are on a8 and d8).
+2. Rely on the "directly attacks" and "directly defends" lines—do NOT guess what a moved piece attacks from memory or clichés.
+3. NEVER mislabel material trades! Look at the exact captured pieces and end-of-line material in the Fact Sheet:
    - A knight-for-bishop or bishop-for-knight trade is an EQUAL MINOR PIECE TRADE (not an exchange sacrifice, not a piece sacrifice).
    - An "exchange sacrifice" ONLY means giving up a rook (5) for a knight/bishop (3).
    - Only call something a "sacrifice" if end-of-line material actually drops by >=1 point.
-3. NEVER invent pins, open files, or threats that contradict the Fact Sheet. Only cite moves present in the Stockfish lines or verifiable from the listed piece squares.
-4. Give rich, educational explanations for EVERY move (2-4 clear sentences, ~60-95 words in "why") covering the real chess concepts at play: piece activity, center control, king safety, pawn structure, tempo, tactics, or prophylaxis.
+4. Keep "why" to 2-3 tight, high-signal sentences (no filler or clichés) covering the real chess concepts at play (piece activity, center control, king safety, tempo, tactics, or prophylaxis).
 5. Explicitly include an "as opposed to..." comparison in EVERY explanation:
    - For "inaccuracy", "mistake", or "blunder": explain what the played move concedes, blocks, or exposes AS OPPOSED TO Stockfish's recommended continuation, walking through the concrete sequence in plain English. Be proportional—if it's a minor inaccuracy, acknowledge it is playable while explaining the subtle edge Stockfish's idea gets.
    - For "best", "excellent", or "good": explain why this move works well AS OPPOSED TO passive/natural alternatives or traps—and if "excellent"/"good", briefly contrast it with Stockfish's #1 line if provided.
-6. For "betterMove": write 1-2 clear sentences (~25-50 words) explaining step-by-step why Stockfish's top line works as opposed to the move played (or null if rating is "best").
+6. For "betterMove": write 1-2 clear sentences explaining step-by-step why Stockfish's top line works as opposed to the move played (or null if rating is "best").
 7. Respond ONLY with a valid JSON object matching this exact format:
-{"why": "2-4 sentence grounded explanation with an 'as opposed to...' comparison.", "betterMove": "1-2 sentence grounded explanation of the better line, or null if rating is best."}`;
+{"why": "2-3 sentence grounded explanation with an 'as opposed to...' comparison.", "betterMove": "1-2 sentence grounded explanation of the better line, or null if rating is best."}`;
 
 const HINT_SYSTEM_PROMPT = `You are a Socratic chess coach giving the player a subtle nudge BEFORE they move.
 Strict rules:
@@ -462,7 +602,7 @@ export function aiCommentaryPlugin(): Plugin {
         const refutationLineSan =
           typeof body.refutationLineSan === 'string' ? body.refutationLineSan.trim() : null;
 
-        const cacheKey = `v3|${model}|${beforeFen}|${playedUci}|${rating}|${betterLineSan ?? ''}|${refutationLineSan ?? ''}`;
+        const cacheKey = `v4|${model}|${beforeFen}|${playedUci}|${rating}|${betterLineSan ?? ''}|${refutationLineSan ?? ''}`;
         const cached = responseCache.get(cacheKey);
         if (cached) {
           sendJson(res, 200, cached);
@@ -498,14 +638,46 @@ export function aiCommentaryPlugin(): Plugin {
           .filter((item) => item !== null)
           .join('\n');
 
-        const parsed = await callDeepSeekJson({
+        let parsed = await callDeepSeekJson({
           apiKey,
           model,
           systemPrompt: SYSTEM_PROMPT,
           userPrompt,
-          flashMaxTokens: 1400,
-          proMaxTokens: 2400,
+          flashMaxTokens: 2000,
+          proMaxTokens: 4500,
         });
+
+        if (parsed && typeof parsed.why === 'string' && parsed.why.trim()) {
+          const betterText =
+            rating !== 'best' && typeof parsed.betterMove === 'string'
+              ? parsed.betterMove.trim()
+              : '';
+          const hallucinations = findHallucinations(
+            `${parsed.why} ${betterText}`,
+            beforeFen,
+            afterFen,
+            betterLineSan,
+            refutationLineSan,
+          );
+
+          if (hallucinations.length > 0) {
+            console.warn(
+              `[ai-commentary] Hallucination detected on ${moveTag}, retrying: ${hallucinations.join(' ')}`,
+            );
+            const retryPrompt = `${userPrompt}\n\n=== CORRECTION REQUIRED ===\nYour previous draft had factual board errors:\n- ${hallucinations.join('\n- ')}\nRewrite strictly obeying the VERIFIED BOARD FACT SHEET with ZERO invented pieces or squares.`;
+            const retried = await callDeepSeekJson({
+              apiKey,
+              model,
+              systemPrompt: SYSTEM_PROMPT,
+              userPrompt: retryPrompt,
+              flashMaxTokens: 2000,
+              proMaxTokens: 4500,
+            });
+            if (retried && typeof retried.why === 'string' && retried.why.trim()) {
+              parsed = retried;
+            }
+          }
+        }
 
         if (!parsed || typeof parsed.why !== 'string' || !parsed.why.trim()) {
           sendJson(res, 502, { error: 'AI commentary unavailable' });
@@ -559,7 +731,7 @@ export function aiCommentaryPlugin(): Plugin {
         const sideLabel = body.sideToMove === 'black' ? 'Black' : 'White';
         const bestLineSan =
           typeof body.bestLineSan === 'string' ? body.bestLineSan.trim() : null;
-        const cacheKey = `v3|hint|${model}|${fen}|${bestMoveSan}`;
+        const cacheKey = `v4|hint|${model}|${fen}|${bestMoveSan}`;
         const cached = hintCache.get(cacheKey);
         if (cached) {
           sendJson(res, 200, cached);
@@ -589,7 +761,7 @@ export function aiCommentaryPlugin(): Plugin {
           systemPrompt: HINT_SYSTEM_PROMPT,
           userPrompt,
           flashMaxTokens: 1600,
-          proMaxTokens: 3000,
+          proMaxTokens: 3500,
         });
 
         if (!parsed || typeof parsed.hint !== 'string' || !parsed.hint.trim()) {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ChevronLeft,
@@ -45,6 +45,10 @@ export function CommentaryCard({
 }: CommentaryCardProps) {
   const meta = RATING_META[commentary.rating];
   const cacheKey = getCommentaryCacheKey(commentary, aiModel);
+  const latestCommentaryRef = useRef(commentary);
+  latestCommentaryRef.current = commentary;
+
+  const [retryCount, setRetryCount] = useState(0);
   const [aiState, setAiState] = useState<{
     key: string;
     result: AiCommentaryResult | null;
@@ -55,7 +59,8 @@ export function CommentaryCard({
   });
 
   useEffect(() => {
-    const cached = getCachedAiCommentary(commentary, aiModel);
+    const current = latestCommentaryRef.current;
+    const cached = getCachedAiCommentary(current, aiModel);
     if (cached) {
       setAiState({ key: cacheKey, result: cached, loading: false });
       return;
@@ -64,7 +69,7 @@ export function CommentaryCard({
     const controller = new AbortController();
     setAiState({ key: cacheKey, result: null, loading: true });
 
-    void fetchAiCommentary(commentary, aiModel, controller.signal).then((res) => {
+    void fetchAiCommentary(current, aiModel, controller.signal).then((res) => {
       if (controller.signal.aborted) return;
       setAiState({ key: cacheKey, result: res, loading: false });
     });
@@ -72,7 +77,7 @@ export function CommentaryCard({
     return () => {
       controller.abort();
     };
-  }, [cacheKey, commentary, aiModel]);
+  }, [cacheKey, aiModel, retryCount]);
 
   const activeAi = aiState.key === cacheKey ? aiState.result : null;
   const aiLoading = aiState.key === cacheKey ? aiState.loading : true;
@@ -124,7 +129,16 @@ export function CommentaryCard({
       ) : activeAi ? (
         <p className="commentary-why">{activeAi.why}</p>
       ) : (
-        <p className="commentary-error">AI commentary unavailable right now.</p>
+        <div className="walkthrough-header">
+          <p className="commentary-error">AI commentary unavailable right now.</p>
+          <button
+            type="button"
+            className="coach-hint-reveal-btn"
+            onClick={() => setRetryCount((n) => n + 1)}
+          >
+            Retry
+          </button>
+        </div>
       )}
 
       {showBetter && activeAi?.betterMove && (
