@@ -64,6 +64,19 @@ export function CommentaryCard({
         <p className="commentary-followup">{commentary.followUpNote}</p>
       )}
 
+      {viewingBeforeMove && commentary.previewLineSans.length > 0 && (
+        <div className="commentary-preview-legend">
+          {commentary.previewLineSans.map((san, idx) => (
+            <span key={`${idx}-${san}`} className={`preview-step-chip preview-step-${idx + 1}`}>
+              <span className="preview-step-dot" />
+              <span>
+                {idx + 1}. {san}
+              </span>
+            </span>
+          ))}
+        </div>
+      )}
+
       {commentary.betterMove && (
         <div className="commentary-footer">
           <button

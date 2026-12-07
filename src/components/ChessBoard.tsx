@@ -85,6 +85,13 @@ export function ChessBoard({
         enabled: false,
         visible: true,
         autoShapes: [],
+        brushes: {
+          green: { key: 'g', color: '#15781B', opacity: 1, lineWidth: 10 },
+          red: { key: 'r', color: '#dc2626', opacity: 0.95, lineWidth: 9 },
+          blue: { key: 'b', color: '#003088', opacity: 1, lineWidth: 10 },
+          yellow: { key: 'y', color: '#e68f00', opacity: 1, lineWidth: 10 },
+          orange: { key: 'o', color: '#f97316', opacity: 0.95, lineWidth: 9 },
+        },
       },
     });
     apiRef.current = api;

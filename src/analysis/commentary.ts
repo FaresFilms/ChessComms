@@ -26,6 +26,7 @@ export interface MoveCommentary {
   evalAfterText: string;
   afterShapes: DrawShape[];
   previewShapes: DrawShape[];
+  previewLineSans: string[];
 }
 
 const PIECE_NAMES: Record<string, string> = {
@@ -624,10 +625,13 @@ export function generateMoveCommentary(params: {
   }
 
   // Board highlights scoped strictly to the position they belong to:
-  // - previewShapes: shown on ply - 1 (exact board before your move -> green better arrow)
+  // - previewShapes: shown on ply - 1 (exact board before your move -> Green 1st, Orange 2nd, Red 3rd)
   // - afterShapes: shown on ply (exact board right after your move -> circle + red punishment arrow)
   const afterShapes: DrawShape[] = [];
   const previewShapes: DrawShape[] = [];
+  const previewBrushes = ['green', 'orange', 'red'] as const;
+  const previewSteps = bestSim.steps.slice(0, 3);
+  const previewLineSans = previewSteps.map((s) => s.san);
   const toSq = moveRecord.uci.slice(2, 4) as Key;
   const circleBrush = isGoodTier
     ? 'green'
@@ -637,11 +641,24 @@ export function generateMoveCommentary(params: {
 
   afterShapes.push({ orig: toSq, brush: circleBrush });
 
-  if (beforeAnalysis.bestMove && beforeAnalysis.bestMove.length >= 4) {
+  if (previewSteps.length > 0) {
+    for (let i = 0; i < previewSteps.length; i++) {
+      const step = previewSteps[i];
+      if (step.from.length >= 2 && step.to.length >= 2) {
+        previewShapes.push({
+          orig: step.from as Key,
+          dest: step.to as Key,
+          brush: previewBrushes[i],
+          label: { text: String(i + 1) },
+        });
+      }
+    }
+  } else if (beforeAnalysis.bestMove && beforeAnalysis.bestMove.length >= 4) {
     previewShapes.push({
       orig: beforeAnalysis.bestMove.slice(0, 2) as Key,
       dest: beforeAnalysis.bestMove.slice(2, 4) as Key,
       brush: 'green',
+      label: { text: '1' },
     });
   }
 
@@ -671,6 +688,7 @@ export function generateMoveCommentary(params: {
     evalAfterText,
     afterShapes,
     previewShapes,
+    previewLineSans,
   };
 }
 
