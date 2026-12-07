@@ -1374,6 +1374,17 @@ body {
   color: #f3f1ee;
 }
 
+.commentary-followup {
+  margin: 2px 0 0;
+  padding: 6px 8px;
+  border-left: 3px solid #38bdf8;
+  background: rgba(56, 189, 248, 0.1);
+  border-radius: 0 6px 6px 0;
+  font-size: 0.8rem;
+  line-height: 1.38;
+  color: #bae6fd;
+}
+
 .commentary-footer {
   display: flex;
   justify-content: flex-start;

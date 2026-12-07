@@ -60,6 +60,10 @@ export function CommentaryCard({
           </div>
         )}
 
+      {commentary.followUpNote && (
+        <p className="commentary-followup">{commentary.followUpNote}</p>
+      )}
+
       {commentary.betterMove && (
         <div className="commentary-footer">
           <button

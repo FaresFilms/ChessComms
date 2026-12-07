@@ -2,7 +2,7 @@ import { Chess } from 'chess.js';
 import type { EvalScore, PlyRecord, PositionAnalysis } from '../types';
 
 const TARGET_DEPTH = 18;
-const MAX_MOVETIME_MS = 1500;
+const MAX_MOVETIME_MS = 2500;
 
 type AnalysisListener = (analyses: Record<number, PositionAnalysis>, analyzingPly: number | null) => void;
 

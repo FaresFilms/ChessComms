@@ -1,7 +1,7 @@
-import { Chess } from 'chess.js';
+import { Chess, type Color, type Square } from 'chess.js';
 import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
-import { formatEval, RATING_META } from './classify';
+import { evalToWhiteWinPct, formatEval, RATING_META } from './classify';
 import type {
   EvalScore,
   MoveClassification,
@@ -21,6 +21,7 @@ export interface MoveCommentary {
   betterMove: string | null;
   betterLineSan: string | null;
   refutationLineSan: string | null;
+  followUpNote: string | null;
   evalBeforeText: string;
   evalAfterText: string;
   afterShapes: DrawShape[];
@@ -50,7 +51,7 @@ const CENTER_SQUARES = new Set(['d4', 'e4', 'd5', 'e5', 'c4', 'c5', 'f4', 'f5'])
 function getMaterialDiff(chess: Chess, perspective: 'white' | 'black'): number {
   const board = chess.board();
   let score = 0;
-  const targetColor = perspective === 'white' ? 'w' : 'b';
+  const targetColor: Color = perspective === 'white' ? 'w' : 'b';
   for (const row of board) {
     for (const sq of row) {
       if (!sq) continue;
@@ -61,24 +62,108 @@ function getMaterialDiff(chess: Chess, perspective: 'white' | 'black'): number {
   return score;
 }
 
+function isSquareDefended(fen: string, square: string, color: Color): boolean {
+  try {
+    const chess = new Chess(fen);
+    return chess.isAttacked(square as Square, color);
+  } catch {
+    return false;
+  }
+}
+
+interface PieceTarget {
+  square: string;
+  piece: string;
+  pieceChar: string;
+  value: number;
+}
+
+function getAttackedEnemyPieces(
+  fen: string,
+  fromSq: string,
+  moverColor: Color,
+): PieceTarget[] {
+  const targets: PieceTarget[] = [];
+  try {
+    const chess = new Chess(fen);
+    const enemyColor: Color = moverColor === 'w' ? 'b' : 'w';
+    for (const row of chess.board()) {
+      for (const sq of row) {
+        if (!sq || sq.color !== enemyColor || sq.type === 'p' || sq.type === 'k') continue;
+        const attackers = chess.attackers(sq.square, moverColor);
+        if (attackers.includes(fromSq as Square)) {
+          targets.push({
+            square: sq.square,
+            piece: PIECE_NAMES[sq.type] ?? 'piece',
+            pieceChar: sq.type,
+            value: PIECE_VALUES[sq.type] ?? 0,
+          });
+        }
+      }
+    }
+    targets.sort((a, b) => b.value - a.value);
+  } catch {
+    // ignore invalid fen
+  }
+  return targets;
+}
+
+function getThreatenedFriendlyPieces(fen: string, friendlyColor: Color): PieceTarget[] {
+  const threatened: PieceTarget[] = [];
+  try {
+    const chess = new Chess(fen);
+    const oppColor: Color = friendlyColor === 'w' ? 'b' : 'w';
+    for (const row of chess.board()) {
+      for (const sq of row) {
+        if (!sq || sq.color !== friendlyColor || sq.type === 'p' || sq.type === 'k') continue;
+        if (chess.isAttacked(sq.square, oppColor)) {
+          threatened.push({
+            square: sq.square,
+            piece: PIECE_NAMES[sq.type] ?? 'piece',
+            pieceChar: sq.type,
+            value: PIECE_VALUES[sq.type] ?? 0,
+          });
+        }
+      }
+    }
+    threatened.sort((a, b) => b.value - a.value);
+  } catch {
+    // ignore invalid fen
+  }
+  return threatened;
+}
+
+interface PvMoveStep {
+  san: string;
+  uci: string;
+  color: Color;
+  piece: string;
+  pieceChar: string;
+  from: string;
+  to: string;
+  captured?: string;
+  capturedChar?: string;
+  givesCheck: boolean;
+  givesMate: boolean;
+  isCastle: boolean;
+}
+
 interface PvSummary {
   sans: string[];
-  firstMoveDetails: {
-    san: string;
-    piece: string;
-    captured?: string;
-    to: string;
-    givesCheck: boolean;
-    givesMate: boolean;
-    isCastle: boolean;
-  } | null;
+  steps: PvMoveStep[];
+  firstMoveDetails: PvMoveStep | null;
   materialDelta: number;
   endsInMateForSideToMoveStart: boolean;
 }
 
-function simulatePv(fen: string, pv: string[], perspective: 'white' | 'black', maxPlies = 4): PvSummary {
+function simulatePv(
+  fen: string,
+  pv: string[],
+  perspective: 'white' | 'black',
+  maxPlies = 4,
+): PvSummary {
   const sans: string[] = [];
-  let firstMoveDetails: PvSummary['firstMoveDetails'] = null;
+  const steps: PvMoveStep[] = [];
   let endsInMateForSideToMoveStart = false;
 
   try {
@@ -97,17 +182,21 @@ function simulatePv(fen: string, pv: string[], perspective: 'white' | 'black', m
       });
       if (!move) break;
       sans.push(move.san);
-      if (i === 0) {
-        firstMoveDetails = {
-          san: move.san,
-          piece: PIECE_NAMES[move.piece] ?? 'piece',
-          captured: move.captured ? PIECE_NAMES[move.captured] : undefined,
-          to: move.to,
-          givesCheck: chess.inCheck(),
-          givesMate: chess.isCheckmate(),
-          isCastle: move.flags.includes('k') || move.flags.includes('q'),
-        };
-      }
+      const step: PvMoveStep = {
+        san: move.san,
+        uci,
+        color: move.color,
+        piece: PIECE_NAMES[move.piece] ?? 'piece',
+        pieceChar: move.piece,
+        from: move.from,
+        to: move.to,
+        captured: move.captured ? PIECE_NAMES[move.captured] : undefined,
+        capturedChar: move.captured,
+        givesCheck: chess.inCheck(),
+        givesMate: chess.isCheckmate(),
+        isCastle: move.flags.includes('k') || move.flags.includes('q'),
+      };
+      steps.push(step);
       if (chess.isCheckmate() && move.color === startTurn) {
         endsInMateForSideToMoveStart = true;
         break;
@@ -117,13 +206,15 @@ function simulatePv(fen: string, pv: string[], perspective: 'white' | 'black', m
     const endMat = getMaterialDiff(chess, perspective);
     return {
       sans,
-      firstMoveDetails,
+      steps,
+      firstMoveDetails: steps[0] ?? null,
       materialDelta: endMat - startMat,
       endsInMateForSideToMoveStart,
     };
   } catch {
     return {
       sans: [],
+      steps: [],
       firstMoveDetails: null,
       materialDelta: 0,
       endsInMateForSideToMoveStart: false,
@@ -144,9 +235,26 @@ function isOpponentWinningMate(evalScore: EvalScore, mover: 'white' | 'black'): 
   return mover === 'white' ? evalScore.value < 0 : evalScore.value > 0;
 }
 
-function describePlayedMove(beforeFen: string, uci: string) {
+interface PlayedMoveInfo {
+  san: string;
+  piece: string;
+  pieceChar: string;
+  from: string;
+  to: string;
+  captured?: string;
+  givesCheck: boolean;
+  givesMate: boolean;
+  isCastle: boolean;
+  isDevelopingMinor: boolean;
+  targetsCenter: boolean;
+  wasInCheck: boolean;
+  movedPieceDefendedAfter: boolean;
+}
+
+function describePlayedMove(beforeFen: string, uci: string): PlayedMoveInfo | null {
   try {
     const chess = new Chess(beforeFen);
+    const wasInCheck = chess.inCheck();
     const move = chess.move({
       from: uci.slice(0, 2),
       to: uci.slice(2, 4),
@@ -157,9 +265,11 @@ function describePlayedMove(beforeFen: string, uci: string) {
       (move.piece === 'n' || move.piece === 'b') &&
       ((move.color === 'w' && move.from[1] === '1') ||
         (move.color === 'b' && move.from[1] === '8'));
+    const movedPieceDefendedAfter = chess.isAttacked(move.to as Square, move.color);
     return {
       san: move.san,
       piece: PIECE_NAMES[move.piece] ?? 'piece',
+      pieceChar: move.piece,
       from: move.from,
       to: move.to,
       captured: move.captured ? PIECE_NAMES[move.captured] : undefined,
@@ -168,16 +278,22 @@ function describePlayedMove(beforeFen: string, uci: string) {
       isCastle: move.flags.includes('k') || move.flags.includes('q'),
       isDevelopingMinor,
       targetsCenter: CENTER_SQUARES.has(move.to),
+      wasInCheck,
+      movedPieceDefendedAfter,
     };
   } catch {
     return null;
   }
 }
 
-function describeRecommendedMove(
-  bestSim: PvSummary,
-  rating: MoveRating,
-): string | null {
+function describeRecommendedMove(params: {
+  beforeFen: string;
+  bestSim: PvSummary;
+  rating: MoveRating;
+  mover: 'white' | 'black';
+  played: PlayedMoveInfo | null;
+}): string | null {
+  const { beforeFen, bestSim, rating, mover, played } = params;
   const first = bestSim.firstMoveDetails;
   if (!first) return null;
 
@@ -199,10 +315,176 @@ function describeRecommendedMove(
   if (first.givesCheck) {
     return `${first.san} creates an immediate check and keeps the initiative.`;
   }
-  if (rating === 'inaccuracy' || rating === 'mistake' || rating === 'blunder') {
-    return `${first.san} keeps your pieces active and avoids giving away counterplay.`;
+
+  const moverColor: Color = mover === 'white' ? 'w' : 'b';
+  const wasInCheck = played?.wasInCheck ?? false;
+  let attackedEnemy: PieceTarget[] = [];
+  let rescuedPiece: PieceTarget | null = null;
+  let defendedPiece: PieceTarget | null = null;
+
+  try {
+    const threatenedBefore = getThreatenedFriendlyPieces(beforeFen, moverColor);
+    const chessAfter = new Chess(beforeFen);
+    const move = chessAfter.move({
+      from: first.from,
+      to: first.to,
+      promotion: first.uci.length > 4 ? first.uci[4] : undefined,
+    });
+    if (move) {
+      const afterFen = chessAfter.fen();
+      attackedEnemy = getAttackedEnemyPieces(afterFen, first.to, moverColor);
+      const threatenedAfter = getThreatenedFriendlyPieces(afterFen, moverColor);
+      const stillThreatenedSquares = new Set(threatenedAfter.map((t) => t.square));
+
+      for (const prev of threatenedBefore) {
+        if (prev.square === first.from && !stillThreatenedSquares.has(first.to)) {
+          rescuedPiece = prev;
+          break;
+        }
+      }
+
+      if (!rescuedPiece) {
+        const attackersByMoved = new Set(
+          threatenedBefore
+            .filter((t) =>
+              chessAfter.attackers(t.square as Square, moverColor).includes(first.to as Square),
+            )
+            .map((t) => t.square),
+        );
+        for (const prev of threatenedBefore) {
+          if (
+            attackersByMoved.has(prev.square) &&
+            !isSquareDefended(beforeFen, prev.square, moverColor)
+          ) {
+            defendedPiece = prev;
+            break;
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore tactical lookup errors
+  }
+
+  const topTarget = attackedEnemy[0];
+  const isErrorTier = rating === 'inaccuracy' || rating === 'mistake' || rating === 'blunder';
+
+  if (wasInCheck && topTarget) {
+    return first.pieceChar === 'k'
+      ? `${first.san} steps out of check while attacking the ${topTarget.piece} on ${topTarget.square}.`
+      : `${first.san} blocks the check while attacking the ${topTarget.piece} on ${topTarget.square}, avoiding the material loss.`;
+  }
+  if (wasInCheck) {
+    return first.pieceChar === 'k'
+      ? `${first.san} moves your king safely out of check${isErrorTier ? ' without dropping material' : ''}.`
+      : `${first.san} blocks the check cleanly${isErrorTier ? ' and avoids the tactical loss' : ''}.`;
+  }
+  if (rescuedPiece && topTarget) {
+    return `${first.san} moves your ${rescuedPiece.piece} to safety while counterattacking the ${topTarget.piece} on ${topTarget.square}.`;
+  }
+  if (rescuedPiece) {
+    return `${first.san} moves your threatened ${rescuedPiece.piece} out of danger.`;
+  }
+  if (defendedPiece) {
+    return `${first.san} defends your exposed ${defendedPiece.piece} on ${defendedPiece.square} and holds the position.`;
+  }
+  if (topTarget) {
+    return `${first.san} puts immediate pressure on the ${topTarget.piece} on ${topTarget.square}${isErrorTier ? ' and avoids giving away material' : ''}.`;
+  }
+  if (isErrorTier) {
+    return `${first.san} keeps your pieces coordinated and avoids tactical trouble.`;
   }
   return `${first.san} was the engine's top choice here.`;
+}
+
+function buildErrorExplanation(params: {
+  san: string;
+  mover: 'white' | 'black';
+  played: PlayedMoveInfo | null;
+  beforeAnalysis: PositionAnalysis;
+  afterAnalysis: PositionAnalysis;
+  classification: MoveClassification;
+  bestSim: PvSummary;
+  replySim: PvSummary;
+  refutationLineSan: string | null;
+  evalBeforeText: string;
+  evalAfterText: string;
+}): string {
+  const {
+    san,
+    mover,
+    played,
+    beforeAnalysis,
+    afterAnalysis,
+    classification,
+    bestSim,
+    replySim,
+    refutationLineSan,
+    evalBeforeText,
+    evalAfterText,
+  } = params;
+
+  const oppReply = replySim.firstMoveDetails;
+  const moverColor: Color = mover === 'white' ? 'w' : 'b';
+  const oppCaptures = replySim.steps.filter((s) => s.color !== moverColor && s.captured);
+
+  if (isOpponentWinningMate(afterAnalysis.eval, mover)) {
+    const mateNum = Math.abs(afterAnalysis.eval.value);
+    return oppReply
+      ? `${san} walks into a forced mate${mateNum ? ` in ${mateNum}` : ''} starting with ${oppReply.san}!`
+      : `${san} allows a forced checkmate.`;
+  }
+
+  if (isMoverWinningMate(beforeAnalysis.eval, mover)) {
+    return `${san} misses a forced checkmate you had available on the board.`;
+  }
+
+  if (oppReply?.captured && replySim.materialDelta <= -1) {
+    const lostAmt = Math.abs(replySim.materialDelta);
+    const pointWord = lostAmt === 1 ? 'point' : 'points';
+
+    if (oppReply.to === played?.to) {
+      const secondCap = oppCaptures.find((s, idx) => idx > 0 && s.to !== oppReply.to);
+      if (played.movedPieceDefendedAfter && secondCap) {
+        return `${san} walks into a tactical sequence: after ${oppReply.san}, even though ${played.to} is defended, you can't save everything — ${secondCap.san} wins your ${secondCap.captured} on ${secondCap.to} (losing ~${lostAmt} ${pointWord}).`;
+      }
+      if (
+        played.movedPieceDefendedAfter &&
+        oppReply.pieceChar &&
+        (PIECE_VALUES[played.pieceChar] ?? 0) > (PIECE_VALUES[oppReply.pieceChar] ?? 0)
+      ) {
+        return `${san} puts your ${played.piece} on ${played.to} where a lower-value ${oppReply.piece} captures it (${oppReply.san}), costing ~${lostAmt} ${pointWord}.`;
+      }
+      if (!played.movedPieceDefendedAfter) {
+        return `${san} leaves your ${played.piece} on ${played.to} undefended — ${oppReply.san} captures it for free (losing ~${lostAmt} ${pointWord}).`;
+      }
+      return `${san} runs into ${oppReply.san}, which wins ~${lostAmt} ${pointWord} of material along ${refutationLineSan ?? oppReply.san} (${evalBeforeText} → ${evalAfterText}).`;
+    }
+
+    return `${san} leaves your ${oppReply.captured} on ${oppReply.to} exposed — ${oppReply.san} wins it (losing ~${lostAmt} ${pointWord}).`;
+  }
+
+  if (!oppReply?.captured && replySim.materialDelta <= -1 && oppReply) {
+    const laterCap = oppCaptures[0];
+    if (laterCap) {
+      return `${san} runs into ${oppReply.san}${oppReply.givesCheck ? ' with check' : ''}, leading to the loss of your ${laterCap.captured} on ${laterCap.to} (${evalBeforeText} → ${evalAfterText}).`;
+    }
+    return `${san} runs into tactical trouble after ${oppReply.san}, losing ~${Math.abs(replySim.materialDelta)} points (${evalBeforeText} → ${evalAfterText}).`;
+  }
+
+  if (bestSim.firstMoveDetails?.captured && bestSim.materialDelta >= 1) {
+    return `${san} misses a chance to win a ${bestSim.firstMoveDetails.captured} with ${bestSim.firstMoveDetails.san}.`;
+  }
+
+  if (oppReply?.givesCheck) {
+    return `${san} weakens your king and lets the opponent seize the initiative with ${oppReply.san} (${evalBeforeText} → ${evalAfterText}).`;
+  }
+
+  if (oppReply) {
+    return `${san} drops ${classification.winLoss.toFixed(1)}% winning chances (${evalBeforeText} → ${evalAfterText}) and gives the opponent active play with ${oppReply.san}.`;
+  }
+
+  return `${san} drops ${classification.winLoss.toFixed(1)}% winning chances (${evalBeforeText} → ${evalAfterText}).`;
 }
 
 export function generateMoveCommentary(params: {
@@ -213,6 +495,8 @@ export function generateMoveCommentary(params: {
   afterAnalysis: PositionAnalysis;
   classification: MoveClassification;
   mover: 'white' | 'black';
+  nextRecord?: PlyRecord;
+  nextAnalysis?: PositionAnalysis;
 }): MoveCommentary | null {
   const {
     movePly,
@@ -222,6 +506,8 @@ export function generateMoveCommentary(params: {
     afterAnalysis,
     classification,
     mover,
+    nextRecord,
+    nextAnalysis,
   } = params;
 
   if (!moveRecord.uci) return null;
@@ -244,8 +530,8 @@ export function generateMoveCommentary(params: {
         ? [afterAnalysis.bestMove]
         : [];
 
-  const bestSim = simulatePv(beforeRecord.fen, beforePv, mover, 3);
-  const replySim = simulatePv(moveRecord.fen, afterPv, mover, 4);
+  const bestSim = simulatePv(beforeRecord.fen, beforePv, mover, 4);
+  const replySim = simulatePv(moveRecord.fen, afterPv, mover, 5);
 
   const evalBeforeText = formatEval(beforeAnalysis.eval);
   const evalAfterText = formatEval(afterAnalysis.eval);
@@ -255,6 +541,7 @@ export function generateMoveCommentary(params: {
   let betterMove: string | null = null;
   let betterLineSan: string | null = null;
   let refutationLineSan: string | null = null;
+  let followUpNote: string | null = null;
 
   if (isGoodTier) {
     if (played?.givesMate) {
@@ -280,48 +567,59 @@ export function generateMoveCommentary(params: {
     }
 
     if (rating !== 'best' && bestSim.sans.length > 0) {
-      betterMove = describeRecommendedMove(bestSim, rating);
+      betterMove = describeRecommendedMove({
+        beforeFen: beforeRecord.fen,
+        bestSim,
+        rating,
+        mover,
+        played,
+      });
       if (bestSim.sans.length > 1) {
         betterLineSan = bestSim.sans.join(' ');
       }
     }
   } else {
-    // Inaccuracy, Mistake, or Blunder
     const oppReply = replySim.firstMoveDetails;
     if (afterPv.length > 0 && replySim.sans.length > 0) {
-      refutationLineSan = replySim.sans.slice(0, 3).join(' ');
+      refutationLineSan = replySim.sans.slice(0, 4).join(' ');
     }
 
-    if (isOpponentWinningMate(afterAnalysis.eval, mover)) {
-      const mateNum = Math.abs(afterAnalysis.eval.value);
-      why = oppReply
-        ? `${san} walks into a forced mate${mateNum ? ` in ${mateNum}` : ''} starting with ${oppReply.san}!`
-        : `${san} allows a forced checkmate.`;
-    } else if (isMoverWinningMate(beforeAnalysis.eval, mover)) {
-      why = `${san} misses a forced checkmate you had available on the board.`;
-    } else if (oppReply?.captured && replySim.materialDelta <= -1) {
-      const lostAmt = Math.abs(replySim.materialDelta);
-      const onMovedSquare = oppReply.to === played?.to;
-      if (onMovedSquare) {
-        why = `${san} puts your ${played?.piece ?? 'piece'} on an unsafe square — ${oppReply.san} captures it for free (losing ~${lostAmt} point${lostAmt === 1 ? '' : 's'}).`;
-      } else {
-        why = `${san} leaves your ${oppReply.captured} on ${oppReply.to} undefended, allowing ${oppReply.san} to win material.`;
-      }
-    } else if (replySim.materialDelta <= -1.5 && oppReply) {
-      why = `${san} runs into tactical trouble after ${oppReply.san}, costing material (${evalBeforeText} → ${evalAfterText}).`;
-    } else if (bestSim.firstMoveDetails?.captured && bestSim.materialDelta >= 1) {
-      why = `${san} misses a chance to win a ${bestSim.firstMoveDetails.captured} with ${bestSim.firstMoveDetails.san}.`;
-    } else if (oppReply?.givesCheck) {
-      why = `${san} weakens your king and lets the opponent seize the initiative with ${oppReply.san} (${evalBeforeText} → ${evalAfterText}).`;
-    } else if (oppReply) {
-      why = `${san} drops ${classification.winLoss.toFixed(1)}% winning chances (${evalBeforeText} → ${evalAfterText}) and gives the opponent active play with ${oppReply.san}.`;
-    } else {
-      why = `${san} drops ${classification.winLoss.toFixed(1)}% winning chances (${evalBeforeText} → ${evalAfterText}).`;
-    }
+    why = buildErrorExplanation({
+      san,
+      mover,
+      played,
+      beforeAnalysis,
+      afterAnalysis,
+      classification,
+      bestSim,
+      replySim,
+      refutationLineSan,
+      evalBeforeText,
+      evalAfterText,
+    });
 
-    betterMove = describeRecommendedMove(bestSim, rating);
+    betterMove = describeRecommendedMove({
+      beforeFen: beforeRecord.fen,
+      bestSim,
+      rating,
+      mover,
+      played,
+    });
     if (bestSim.sans.length > 0) {
       betterLineSan = bestSim.sans.join(' ');
+    }
+
+    if (nextRecord?.uci && nextAnalysis?.final && afterPv[0] && nextRecord.uci !== afterPv[0]) {
+      const winAfterYourMoveWhite = evalToWhiteWinPct(afterAnalysis.eval);
+      const winAfterOppReplyWhite = evalToWhiteWinPct(nextAnalysis.eval);
+      const winAfterYourMove =
+        mover === 'white' ? winAfterYourMoveWhite : 100 - winAfterYourMoveWhite;
+      const winAfterOppReply =
+        mover === 'white' ? winAfterOppReplyWhite : 100 - winAfterOppReplyWhite;
+
+      if (winAfterOppReply - winAfterYourMove >= 10) {
+        followUpNote = `Your opponent played ${nextRecord.san ?? nextRecord.uci} and missed ${oppReply?.san ?? afterPv[0]} — the eval recovered to ${formatEval(nextAnalysis.eval)}.`;
+      }
     }
   }
 
@@ -355,7 +653,6 @@ export function generateMoveCommentary(params: {
     });
   }
 
-  // Ensure rating exists in RATING_META
   void RATING_META[rating];
 
   return {
@@ -369,6 +666,7 @@ export function generateMoveCommentary(params: {
     betterMove,
     betterLineSan,
     refutationLineSan,
+    followUpNote,
     evalBeforeText,
     evalAfterText,
     afterShapes,
@@ -442,5 +740,7 @@ export function pickPracticeCommentary(params: {
     afterAnalysis,
     classification,
     mover,
+    nextRecord: plies[targetPly + 1],
+    nextAnalysis: analyses[targetPly + 1],
   });
 }
