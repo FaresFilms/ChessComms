@@ -685,7 +685,7 @@ export function MobilePracticeView() {
               setWalkthrough({
                 kind,
                 targetPly: activeCommentary.ply,
-                stepIndex: steps.length > 1 ? 1 : 0,
+                stepIndex: 0,
                 steps,
               });
             }}

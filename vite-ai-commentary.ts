@@ -588,8 +588,8 @@ export function aiCommentaryPlugin(): Plugin {
           model,
           systemPrompt: HINT_SYSTEM_PROMPT,
           userPrompt,
-          flashMaxTokens: 900,
-          proMaxTokens: 1400,
+          flashMaxTokens: 1600,
+          proMaxTokens: 3000,
         });
 
         if (!parsed || typeof parsed.hint !== 'string' || !parsed.hint.trim()) {

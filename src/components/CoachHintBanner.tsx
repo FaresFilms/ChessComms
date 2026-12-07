@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import {
   AI_MODEL_LABELS,
@@ -6,6 +6,7 @@ import {
   getCachedAiHint,
   getHintCacheKey,
   type AiCoachModel,
+  type AiHintParams,
 } from '../analysis/aiCommentary';
 
 interface CoachHintBannerProps {
@@ -29,7 +30,7 @@ export function CoachHintBanner({
   exactHintVisible,
   onShowExactHint,
 }: CoachHintBannerProps) {
-  const hintParams = bestMoveSan
+  const hintParams: AiHintParams | null = bestMoveSan
     ? {
         model: aiModel,
         fen,
@@ -40,6 +41,9 @@ export function CoachHintBanner({
       }
     : null;
   const cacheKey = hintParams ? getHintCacheKey(hintParams) : '';
+
+  const latestParamsRef = useRef<AiHintParams | null>(hintParams);
+  latestParamsRef.current = hintParams;
 
   const [state, setState] = useState<{
     key: string;
@@ -52,12 +56,13 @@ export function CoachHintBanner({
   });
 
   useEffect(() => {
-    if (!hintParams) {
+    const params = latestParamsRef.current;
+    if (!params || !cacheKey) {
       setState({ key: '', text: null, loading: true });
       return;
     }
 
-    const cached = getCachedAiHint(hintParams);
+    const cached = getCachedAiHint(params);
     if (cached) {
       setState({ key: cacheKey, text: cached, loading: false });
       return;
@@ -66,7 +71,7 @@ export function CoachHintBanner({
     const controller = new AbortController();
     setState({ key: cacheKey, text: null, loading: true });
 
-    void fetchAiHint(hintParams, controller.signal).then((text) => {
+    void fetchAiHint(params, controller.signal).then((text) => {
       if (controller.signal.aborted) return;
       setState({ key: cacheKey, text, loading: false });
     });
@@ -74,7 +79,7 @@ export function CoachHintBanner({
     return () => {
       controller.abort();
     };
-  }, [cacheKey, aiModel, fen, sideToMove, bestMoveSan, bestLineSan, evalText]);
+  }, [cacheKey]);
 
   const activeText = state.key === cacheKey ? state.text : null;
   const isLoading = !bestMoveSan || (state.key === cacheKey ? state.loading : true);
