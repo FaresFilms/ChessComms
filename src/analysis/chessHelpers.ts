@@ -58,6 +58,33 @@ export function uciMoveToSan(fen: string, uci: string | null): string | null {
   }
 }
 
+export function uciPvToSan(
+  fen: string,
+  pv: string[] | undefined,
+  maxPlies = 4,
+): string | null {
+  if (!pv || pv.length === 0) return null;
+  try {
+    const chess = new Chess(fen);
+    const sans: string[] = [];
+    const limit = Math.min(pv.length, maxPlies);
+    for (let i = 0; i < limit; i++) {
+      const uci = pv[i];
+      if (!uci || uci.length < 4) break;
+      const move = chess.move({
+        from: uci.slice(0, 2),
+        to: uci.slice(2, 4),
+        promotion: uci.length > 4 ? uci[4] : undefined,
+      });
+      if (!move) break;
+      sans.push(move.san);
+    }
+    return sans.length > 0 ? sans.join(' ') : null;
+  } catch {
+    return null;
+  }
+}
+
 export function evalTerminalState(
   chess: Chess,
   mover: 'white' | 'black',

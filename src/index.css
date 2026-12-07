@@ -1471,6 +1471,61 @@ body {
   color: #7dd3fc;
 }
 
+.btn-coach-hint-active {
+  background: rgba(168, 85, 247, 0.22);
+  border-color: rgba(168, 85, 247, 0.65);
+  color: #d8b4fe;
+}
+
+.practice-coach-hint-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(168, 85, 247, 0.14);
+  border: 1px solid rgba(168, 85, 247, 0.48);
+  color: #ede9fe;
+}
+
+.coach-hint-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.coach-hint-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #d8b4fe;
+}
+
+.coach-hint-reveal-btn {
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #bae6fd;
+  cursor: pointer;
+}
+
+.coach-hint-reveal-btn:hover {
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.coach-hint-body {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: #f3e8ff;
+}
+
 .practice-hint-banner {
   display: flex;
   align-items: center;

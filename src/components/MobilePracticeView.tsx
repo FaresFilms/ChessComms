@@ -11,6 +11,7 @@ import {
   Plus,
   Radio,
   RotateCcw,
+  Sparkles,
 } from 'lucide-react';
 import {
   computeDests,
@@ -20,6 +21,7 @@ import {
   isPromotionMove,
   START_FEN,
   uciMoveToSan,
+  uciPvToSan,
 } from '../analysis/chessHelpers';
 import {
   getStoredAiModel,
@@ -32,6 +34,7 @@ import { StockfishManager } from '../engine/stockfish';
 import type { MoveClassification, PlyRecord, PositionAnalysis } from '../types';
 import { AccuracyPanel } from './AccuracyPanel';
 import { ChessBoard, type BoardBadge } from './ChessBoard';
+import { CoachHintBanner } from './CoachHintBanner';
 import { CommentaryCard } from './CommentaryCard';
 import { EvalBar } from './EvalBar';
 import { EvalGraph } from './EvalGraph';
@@ -51,6 +54,7 @@ export function MobilePracticeView() {
   const [followingLive, setFollowingLive] = useState(true);
   const [botThinking, setBotThinking] = useState(false);
   const [hintVisible, setHintVisible] = useState(false);
+  const [coachHintVisible, setCoachHintVisible] = useState(false);
   const [commentaryEnabled, setCommentaryEnabled] = useState(() => {
     return window.localStorage.getItem('lcc-commentary-enabled') !== 'false';
   });
@@ -116,6 +120,7 @@ export function MobilePracticeView() {
       setPlayerColor(nextColor);
       setBotThinking(false);
       setHintVisible(false);
+      setCoachHintVisible(false);
       setPreviewTargetPly(null);
       setPendingPromo(null);
       setBoardBadge(null);
@@ -140,6 +145,7 @@ export function MobilePracticeView() {
     let cancelled = false;
     setBotThinking(true);
     setHintVisible(false);
+    setCoachHintVisible(false);
 
     const timer = window.setTimeout(async () => {
       if (cancelled || !botRef.current) return;
@@ -211,6 +217,7 @@ export function MobilePracticeView() {
 
         pendingBadgePlyRef.current = nextPly;
         setHintVisible(false);
+        setCoachHintVisible(false);
         setPreviewTargetPly(null);
         setPendingPromo(null);
         setPlies((prev) => [...prev, nextRecord]);
@@ -243,6 +250,7 @@ export function MobilePracticeView() {
     botRef.current?.cancelPending();
     setBotThinking(false);
     setHintVisible(false);
+    setCoachHintVisible(false);
     setPreviewTargetPly(null);
     setPendingPromo(null);
     setBoardBadge(null);
@@ -328,6 +336,11 @@ export function MobilePracticeView() {
 
   const hintMoveUci = hintVisible ? readyBestMove : null;
   const hintSan = hintMoveUci ? uciMoveToSan(currentFen, hintMoveUci) : null;
+  const coachBestSan =
+    coachHintVisible && readyBestMove ? uciMoveToSan(currentFen, readyBestMove) : null;
+  const coachBestLineSan = coachHintVisible
+    ? uciPvToSan(currentFen, activeAnalysis?.pv, 4)
+    : null;
 
   const toggleCommentary = useCallback(() => {
     setCommentaryEnabled((prev) => {
@@ -581,6 +594,29 @@ export function MobilePracticeView() {
             <span>New</span>
           </button>
         </div>
+
+        <button
+          type="button"
+          className={`btn btn-secondary btn-sm commentary-toggle-row ${coachHintVisible ? 'btn-coach-hint-active' : ''}`}
+          disabled={Boolean(gameResult) || botThinking || !followingLive}
+          onClick={() => setCoachHintVisible((v) => !v)}
+        >
+          <Sparkles size={15} />
+          <span>{coachHintVisible ? 'Hide Coach Hint' : 'Coach Hint (Nudge)'}</span>
+        </button>
+
+        {coachHintVisible && (
+          <CoachHintBanner
+            fen={currentFen}
+            sideToMove={sideToMove}
+            bestMoveSan={coachBestSan}
+            bestLineSan={coachBestLineSan}
+            evalText={formatEval(activeAnalysis?.eval)}
+            aiModel={aiModel}
+            exactHintVisible={hintVisible}
+            onShowExactHint={() => setHintVisible(true)}
+          />
+        )}
 
         {hintVisible && (
           <div className="practice-hint-banner">

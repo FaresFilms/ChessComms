@@ -26,6 +26,7 @@ import {
   isPromotionMove,
   START_FEN,
   uciMoveToSan,
+  uciPvToSan,
 } from './analysis/chessHelpers';
 import {
   getStoredAiModel,
@@ -35,6 +36,7 @@ import { classifyMove, formatEval } from './analysis/classify';
 import { pickPracticeCommentary } from './analysis/commentary';
 import { AccuracyPanel } from './components/AccuracyPanel';
 import { ChessBoard, type BoardBadge } from './components/ChessBoard';
+import { CoachHintBanner } from './components/CoachHintBanner';
 import { CommentaryCard } from './components/CommentaryCard';
 import { EvalBar } from './components/EvalBar';
 import { EvalGraph } from './components/EvalGraph';
@@ -80,6 +82,7 @@ export function App() {
   const [playerColor, setPlayerColor] = useState<'white' | 'black'>('white');
   const [botThinking, setBotThinking] = useState(false);
   const [hintVisible, setHintVisible] = useState(false);
+  const [coachHintVisible, setCoachHintVisible] = useState(false);
   const [commentaryEnabled, setCommentaryEnabled] = useState(() => {
     return window.localStorage.getItem('lcc-commentary-enabled') !== 'false';
   });
@@ -177,6 +180,7 @@ export function App() {
     setMode('lichess');
     setBotThinking(false);
     setHintVisible(false);
+    setCoachHintVisible(false);
     setPreviewTargetPly(null);
     setPendingPromo(null);
     setGameId(id);
@@ -247,6 +251,7 @@ export function App() {
     setMode('local');
     setBotThinking(false);
     setHintVisible(false);
+    setCoachHintVisible(false);
     setPreviewTargetPly(null);
     setPendingPromo(null);
     setGameId('local');
@@ -361,6 +366,7 @@ export function App() {
       setStatusMessage('');
       setBotThinking(false);
       setHintVisible(false);
+      setCoachHintVisible(false);
       setPreviewTargetPly(null);
       setPendingPromo(null);
       setBoardBadge(null);
@@ -409,6 +415,7 @@ export function App() {
     let cancelled = false;
     setBotThinking(true);
     setHintVisible(false);
+    setCoachHintVisible(false);
 
     const timer = window.setTimeout(async () => {
       if (cancelled || !botRef.current) return;
@@ -487,6 +494,7 @@ export function App() {
 
         pendingBadgePlyRef.current = nextPly;
         setHintVisible(false);
+        setCoachHintVisible(false);
         setPreviewTargetPly(null);
         setPendingPromo(null);
         setPlies((prev) => {
@@ -529,6 +537,7 @@ export function App() {
     botRef.current?.cancelPending();
     setBotThinking(false);
     setHintVisible(false);
+    setCoachHintVisible(false);
     setPreviewTargetPly(null);
     setPendingPromo(null);
     setBoardBadge(null);
@@ -732,6 +741,14 @@ export function App() {
 
   const hintMoveUci = mode === 'practice' && hintVisible ? readyBestMove : null;
   const hintSan = hintMoveUci ? uciMoveToSan(currentFen, hintMoveUci) : null;
+  const coachBestSan =
+    mode === 'practice' && coachHintVisible && readyBestMove
+      ? uciMoveToSan(currentFen, readyBestMove)
+      : null;
+  const coachBestLineSan =
+    mode === 'practice' && coachHintVisible
+      ? uciPvToSan(currentFen, activeAnalysis?.pv, 4)
+      : null;
 
   const toggleCommentary = useCallback(() => {
     setCommentaryEnabled((prev) => {
@@ -1080,6 +1097,29 @@ export function App() {
                     <span>New Game</span>
                   </button>
                 </div>
+
+                <button
+                  type="button"
+                  className={`btn btn-secondary btn-sm commentary-toggle-row ${coachHintVisible ? 'btn-coach-hint-active' : ''}`}
+                  disabled={streamState !== 'live' || botThinking || !followingLive}
+                  onClick={() => setCoachHintVisible((v) => !v)}
+                >
+                  <Sparkles size={15} />
+                  <span>{coachHintVisible ? 'Hide Coach Hint' : 'Coach Hint (Nudge)'}</span>
+                </button>
+
+                {coachHintVisible && (
+                  <CoachHintBanner
+                    fen={currentFen}
+                    sideToMove={sideToMove}
+                    bestMoveSan={coachBestSan}
+                    bestLineSan={coachBestLineSan}
+                    evalText={formatEval(activeAnalysis?.eval)}
+                    aiModel={aiModel}
+                    exactHintVisible={hintVisible}
+                    onShowExactHint={() => setHintVisible(true)}
+                  />
+                )}
 
                 {hintVisible && (
                   <div className="practice-hint-banner">

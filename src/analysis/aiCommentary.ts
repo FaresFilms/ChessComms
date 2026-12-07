@@ -14,6 +14,80 @@ export interface AiCommentaryResult {
 
 const aiCache = new Map<string, AiCommentaryResult>();
 const inFlight = new Map<string, Promise<AiCommentaryResult | null>>();
+const hintCache = new Map<string, string>();
+const hintInFlight = new Map<string, Promise<string | null>>();
+
+export interface AiHintParams {
+  model: AiCoachModel;
+  fen: string;
+  sideToMove: 'white' | 'black';
+  bestMoveSan: string;
+  bestLineSan?: string | null;
+  evalText?: string;
+}
+
+export function getHintCacheKey(params: AiHintParams): string {
+  return `hint|${params.model}|${params.fen}|${params.bestMoveSan}`;
+}
+
+export function getCachedAiHint(params: AiHintParams): string | null {
+  return hintCache.get(getHintCacheKey(params)) ?? null;
+}
+
+export async function fetchAiHint(
+  params: AiHintParams,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const key = getHintCacheKey(params);
+  const cached = hintCache.get(key);
+  if (cached) return cached;
+
+  let pending = hintInFlight.get(key);
+  if (!pending) {
+    pending = (async () => {
+      try {
+        const res = await fetch('/api/hint', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: params.model,
+            fen: params.fen,
+            sideToMove: params.sideToMove,
+            bestMoveSan: params.bestMoveSan,
+            bestLineSan: params.bestLineSan ?? null,
+            evalText: params.evalText,
+          }),
+        });
+        if (!res.ok) return null;
+        const data = (await res.json()) as { hint?: unknown };
+        if (typeof data.hint !== 'string' || !data.hint.trim()) return null;
+        const hint = data.hint.trim();
+        hintCache.set(key, hint);
+        return hint;
+      } catch {
+        return null;
+      } finally {
+        hintInFlight.delete(key);
+      }
+    })();
+    hintInFlight.set(key, pending);
+  }
+
+  if (!signal) return pending;
+
+  return new Promise<string | null>((resolve) => {
+    if (signal.aborted) {
+      resolve(null);
+      return;
+    }
+    const onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+    void pending.then((val) => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(signal.aborted ? null : val);
+    });
+  });
+}
 
 export function getStoredAiModel(): AiCoachModel {
   try {
