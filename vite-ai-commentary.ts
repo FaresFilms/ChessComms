@@ -107,14 +107,16 @@ function setCached(key: string, value: AiCommentaryPayload): void {
   responseCache.set(key, value);
 }
 
-const SYSTEM_PROMPT = `You are a concise, honest, friendly chess coach explaining a move analyzed by Stockfish.
+const SYSTEM_PROMPT = `You are a thorough, honest, insightful chess coach explaining a move analyzed by Stockfish.
 Strict rules:
-1. Stay 100% grounded in the provided FEN positions, rating, evaluations, and Stockfish lines. NEVER invent moves, captures, checks, or threats that are not in the position or Stockfish PV.
-2. Do NOT exaggerate minor inaccuracies! If a move is "best", "excellent", or "good", briefly praise its chess purpose. If it is a small "inaccuracy" (like a slightly passive developing move), honestly say it's playable/solid and calmly explain the slight edge of Stockfish's idea rather than scaring the player with opponent routine moves.
-3. For "mistake" or "blunder", clearly explain the concrete tactical or positional reason (e.g., center fork trick, pin, deflection, losing control of a key square, dropping a piece) using the actual Stockfish refutation line.
-4. Keep "why" to 1-2 crisp sentences (max ~38 words) and "betterMove" to 1 short sentence (max ~24 words, or null if rating is "best").
+1. Stay 100% grounded in the provided FEN positions, rating, evaluations, and Stockfish lines. NEVER invent moves, captures, checks, or threats that are not actually present in the position or Stockfish PV.
+2. Give rich, educational explanations for EVERY move (2-4 clear sentences, ~60-95 words in "why") covering the real chess concepts at play: piece activity, center control, king safety, pawn structure, tempo, pins, forks, deflections, or prophylaxis.
+3. Explicitly include an "as opposed to..." comparison in EVERY explanation:
+   - For "inaccuracy", "mistake", or "blunder": explain what the played move concedes, blocks, or exposes AS OPPOSED TO Stockfish's recommended continuation, walking through the concrete 2-3 move tactical or positional consequence in plain English. Still be honest and proportional—if it's a minor inaccuracy, acknowledge the move is playable while explaining the subtle edge Stockfish's idea gets.
+   - For "best", "excellent", or "good": explain *why* this move accomplishes something concrete (squares controlled, pieces activated, threats prevented, tempo gained) AS OPPOSED TO passive/natural alternatives or traps—and if "excellent"/"good", briefly contrast it with Stockfish's #1 line if provided.
+4. For "betterMove": write 1-2 clear sentences (~25-50 words) explaining step-by-step why Stockfish's top line works and what it achieves as opposed to the move played (or null if rating is "best").
 5. Respond ONLY with a valid JSON object matching this exact format:
-{"why": "1-2 sentence explanation of the move.", "betterMove": "1 sentence explaining the better move, or null if rating is best."}`;
+{"why": "2-4 sentence explanation with an 'as opposed to...' comparison.", "betterMove": "1-2 sentence explanation of the better line, or null if rating is best."}`;
 
 export function aiCommentaryPlugin(): Plugin {
   const attachServer = (server: ViteDevServer | PreviewServer): void => {
@@ -185,7 +187,7 @@ export function aiCommentaryPlugin(): Plugin {
                 model: 'deepseek-v4-pro',
                 thinking: { type: 'enabled' },
                 reasoning_effort: 'low',
-                max_tokens: 1500,
+                max_tokens: 2200,
                 response_format: { type: 'json_object' },
                 messages: [
                   { role: 'system', content: SYSTEM_PROMPT },
@@ -195,8 +197,8 @@ export function aiCommentaryPlugin(): Plugin {
             : {
                 model: 'deepseek-flash',
                 thinking: { type: 'disabled' },
-                temperature: 0.2,
-                max_tokens: 240,
+                temperature: 0.25,
+                max_tokens: 550,
                 response_format: { type: 'json_object' },
                 messages: [
                   { role: 'system', content: SYSTEM_PROMPT },

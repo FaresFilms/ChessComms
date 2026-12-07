@@ -570,6 +570,10 @@ export function generateMoveCommentary(params: {
       why = `${san} is a solid move that holds the position cleanly (${evalAfterText}).`;
     }
 
+    if (bestSim.sans.length > 0) {
+      betterLineSan = bestSim.sans.join(' ');
+    }
+
     if (rating !== 'best' && bestSim.sans.length > 0) {
       betterMove = describeRecommendedMove({
         beforeFen: beforeRecord.fen,
@@ -578,9 +582,6 @@ export function generateMoveCommentary(params: {
         mover,
         played,
       });
-      if (bestSim.sans.length > 1) {
-        betterLineSan = bestSim.sans.join(' ');
-      }
     }
   } else {
     const oppReply = replySim.firstMoveDetails;
