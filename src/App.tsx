@@ -33,7 +33,12 @@ import {
   type AiCoachModel,
 } from './analysis/aiCommentary';
 import { classifyMove, formatEval } from './analysis/classify';
-import { pickPracticeCommentary } from './analysis/commentary';
+import {
+  getWalkthroughBoardState,
+  pickPracticeCommentary,
+  type ActiveWalkthrough,
+  type WalkthroughStep,
+} from './analysis/commentary';
 import { AccuracyPanel } from './components/AccuracyPanel';
 import { ChessBoard, type BoardBadge } from './components/ChessBoard';
 import { CoachHintBanner } from './components/CoachHintBanner';
@@ -91,7 +96,7 @@ export function App() {
     setAiModel(next);
     window.localStorage.setItem('lcc-ai-model', next);
   }, []);
-  const [previewTargetPly, setPreviewTargetPly] = useState<number | null>(null);
+  const [walkthrough, setWalkthrough] = useState<ActiveWalkthrough | null>(null);
   const [pendingPromo, setPendingPromo] = useState<{ from: string; to: string } | null>(
     null,
   );
@@ -181,7 +186,7 @@ export function App() {
     setBotThinking(false);
     setHintVisible(false);
     setCoachHintVisible(false);
-    setPreviewTargetPly(null);
+    setWalkthrough(null);
     setPendingPromo(null);
     setGameId(id);
     setStreamState('connecting');
@@ -252,7 +257,7 @@ export function App() {
     setBotThinking(false);
     setHintVisible(false);
     setCoachHintVisible(false);
-    setPreviewTargetPly(null);
+    setWalkthrough(null);
     setPendingPromo(null);
     setGameId('local');
     setStreamState('connecting');
@@ -367,7 +372,7 @@ export function App() {
       setBotThinking(false);
       setHintVisible(false);
       setCoachHintVisible(false);
-      setPreviewTargetPly(null);
+      setWalkthrough(null);
       setPendingPromo(null);
       setBoardBadge(null);
       setClockElapsedSec(0);
@@ -495,7 +500,7 @@ export function App() {
         pendingBadgePlyRef.current = nextPly;
         setHintVisible(false);
         setCoachHintVisible(false);
-        setPreviewTargetPly(null);
+        setWalkthrough(null);
         setPendingPromo(null);
         setPlies((prev) => {
           const next = [...prev, nextRecord];
@@ -538,7 +543,7 @@ export function App() {
     setBotThinking(false);
     setHintVisible(false);
     setCoachHintVisible(false);
-    setPreviewTargetPly(null);
+    setWalkthrough(null);
     setPendingPromo(null);
     setBoardBadge(null);
     pendingBadgePlyRef.current = null;
@@ -610,17 +615,42 @@ export function App() {
   const handleSelectPly = useCallback(
     (ply: number) => {
       const clamped = Math.max(0, Math.min(latestPly, ply));
+      setWalkthrough(null);
       setViewPly(clamped);
       setFollowingLive(clamped === latestPly);
     },
     [latestPly],
   );
 
-  // Keyboard navigation
+  // Keyboard navigation (steps walkthrough if active, otherwise game plies)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+      if (walkthrough) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          setWalkthrough((prev) =>
+            prev ? { ...prev, stepIndex: Math.max(0, prev.stepIndex - 1) } : null,
+          );
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          setWalkthrough((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  stepIndex: Math.min(prev.steps.length - 1, prev.stepIndex + 1),
+                }
+              : null,
+          );
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          setWalkthrough(null);
+        }
+        return;
+      }
+
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         handleSelectPly(viewPly - 1);
@@ -637,7 +667,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewPly, latestPly, handleSelectPly]);
+  }, [viewPly, latestPly, handleSelectPly, walkthrough]);
 
   // Classify all moves whose before & after analyses are finalized
   const classifications = useMemo(() => {
@@ -715,6 +745,7 @@ export function App() {
   // Interactive legal moves for Practice Mode
   const practiceCanMove =
     mode === 'practice' &&
+    !walkthrough &&
     followingLive &&
     streamState === 'live' &&
     liveTurn === playerColor &&
@@ -724,15 +755,6 @@ export function App() {
     if (!practiceCanMove) return undefined;
     return computeDests(currentFen);
   }, [practiceCanMove, currentFen]);
-
-  const checkColor = useMemo(() => {
-    try {
-      const c = new Chess(currentFen);
-      return c.inCheck() ? sideToMove : false;
-    } catch {
-      return false;
-    }
-  }, [currentFen, sideToMove]);
 
   const readyBestMove =
     activeAnalysis && (activeAnalysis.final || activeAnalysis.depth >= 14)
@@ -754,7 +776,7 @@ export function App() {
     setCommentaryEnabled((prev) => {
       const next = !prev;
       window.localStorage.setItem('lcc-commentary-enabled', String(next));
-      if (!next) setPreviewTargetPly(null);
+      if (!next) setWalkthrough(null);
       return next;
     });
   }, []);
@@ -768,7 +790,7 @@ export function App() {
       playerColor,
       viewPly,
       followingLive,
-      previewTargetPly,
+      previewTargetPly: walkthrough?.targetPly ?? null,
     });
   }, [
     mode,
@@ -779,8 +801,31 @@ export function App() {
     playerColor,
     viewPly,
     followingLive,
-    previewTargetPly,
+    walkthrough?.targetPly,
   ]);
+
+  const baseCommentaryShapes = activeCommentary
+    ? viewPly === activeCommentary.ply - 1
+      ? activeCommentary.previewShapes
+      : viewPly === activeCommentary.ply
+        ? activeCommentary.afterShapes
+        : undefined
+    : undefined;
+
+  const boardDisplay = useMemo(
+    () =>
+      getWalkthroughBoardState(
+        walkthrough,
+        currentFen,
+        activeRecord?.uci ?? null,
+        baseCommentaryShapes,
+      ),
+    [walkthrough, currentFen, activeRecord?.uci, baseCommentaryShapes],
+  );
+
+  const walkthroughStep = walkthrough
+    ? walkthrough.steps[walkthrough.stepIndex]
+    : null;
 
   return (
     <div className="app-shell">
@@ -882,7 +927,29 @@ export function App() {
 
       <main className="main-grid">
         <section className="stage-column">
-          {!followingLive && plies.length > 0 && (
+          {walkthrough && (
+            <button
+              type="button"
+              className={`history-banner walkthrough-banner ${
+                walkthrough.kind === 'punishment'
+                  ? 'walkthrough-banner-punishment'
+                  : 'walkthrough-banner-better'
+              }`}
+              onClick={() => setWalkthrough(null)}
+            >
+              <Radio size={15} />
+              <span>
+                {walkthrough.kind === 'punishment'
+                  ? 'Punishment Walkthrough'
+                  : 'Better Line Walkthrough'}{' '}
+                • Step {walkthrough.stepIndex}/{walkthrough.steps.length - 1}
+                {walkthroughStep?.san ? ` (${walkthroughStep.san})` : ' (Start)'} — Click
+                to Return to Game
+              </span>
+            </button>
+          )}
+
+          {!walkthrough && !followingLive && plies.length > 0 && (
             <button
               type="button"
               className="history-banner"
@@ -903,31 +970,27 @@ export function App() {
                 color={topColor}
                 player={topColor === 'white' ? whitePlayer : blackPlayer}
                 clockSec={topColor === 'white' ? whiteClock : blackClock}
-                isTurn={streamState === 'live' && sideToMove === topColor}
+                isTurn={streamState === 'live' && boardDisplay.sideToMove === topColor}
                 isWinner={meta?.winner === topColor}
               />
 
               <ChessBoard
-                fen={currentFen}
+                fen={boardDisplay.fen}
                 orientation={orientation}
-                lastMoveUci={activeRecord?.uci ?? null}
+                lastMoveUci={boardDisplay.lastMoveUci}
                 bestMoveUci={readyBestMove}
-                showBestMoveArrow={showBestMoveArrow}
-                badge={mode === 'practice' && !commentaryEnabled ? null : boardBadge}
+                showBestMoveArrow={showBestMoveArrow && !walkthrough}
+                badge={
+                  walkthrough || (mode === 'practice' && !commentaryEnabled)
+                    ? null
+                    : boardBadge
+                }
                 enableBoardInput={mode === 'practice'}
                 movableColor={practiceCanMove ? playerColor : undefined}
                 dests={practiceDests}
-                checkColor={checkColor}
-                hintMoveUci={hintMoveUci}
-                commentaryShapes={
-                  activeCommentary
-                    ? viewPly === activeCommentary.ply - 1
-                      ? activeCommentary.previewShapes
-                      : viewPly === activeCommentary.ply
-                        ? activeCommentary.afterShapes
-                        : undefined
-                    : undefined
-                }
+                checkColor={boardDisplay.checkColor}
+                hintMoveUci={walkthrough ? null : hintMoveUci}
+                commentaryShapes={boardDisplay.shapes}
                 onMove={handleBoardMove}
                 pendingPromotion={pendingPromo}
                 onSelectPromotion={(piece) => {
@@ -940,7 +1003,7 @@ export function App() {
                 color={bottomColor}
                 player={bottomColor === 'white' ? whitePlayer : blackPlayer}
                 clockSec={bottomColor === 'white' ? whiteClock : blackClock}
-                isTurn={streamState === 'live' && sideToMove === bottomColor}
+                isTurn={streamState === 'live' && boardDisplay.sideToMove === bottomColor}
                 isWinner={meta?.winner === bottomColor}
               />
             </div>
@@ -1140,15 +1203,29 @@ export function App() {
                   <CommentaryCard
                     commentary={activeCommentary}
                     aiModel={aiModel}
-                    viewingBeforeMove={viewPly === activeCommentary.ply - 1}
-                    onInspectBefore={() => {
-                      setPreviewTargetPly(activeCommentary.ply);
-                      handleSelectPly(activeCommentary.ply - 1);
+                    walkthrough={walkthrough}
+                    onStartWalkthrough={(kind, steps: WalkthroughStep[]) => {
+                      setWalkthrough({
+                        kind,
+                        targetPly: activeCommentary.ply,
+                        stepIndex: steps.length > 1 ? 1 : 0,
+                        steps,
+                      });
                     }}
-                    onBackToAfter={() => {
-                      setPreviewTargetPly(null);
-                      handleSelectPly(latestPly);
+                    onStepWalkthrough={(stepIndex) => {
+                      setWalkthrough((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              stepIndex: Math.max(
+                                0,
+                                Math.min(prev.steps.length - 1, stepIndex),
+                              ),
+                            }
+                          : null,
+                      );
                     }}
+                    onExitWalkthrough={() => setWalkthrough(null)}
                   />
                 )}
               </div>

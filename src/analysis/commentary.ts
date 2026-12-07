@@ -10,6 +10,20 @@ import type {
   PositionAnalysis,
 } from '../types';
 
+export interface WalkthroughStep {
+  fen: string;
+  uci: string | null;
+  san: string | null;
+  mover: 'white' | 'black' | null;
+}
+
+export interface ActiveWalkthrough {
+  kind: 'better' | 'punishment';
+  targetPly: number;
+  stepIndex: number;
+  steps: WalkthroughStep[];
+}
+
 export interface MoveCommentary {
   ply: number;
   moveNumber: number;
@@ -30,6 +44,8 @@ export interface MoveCommentary {
   afterShapes: DrawShape[];
   previewShapes: DrawShape[];
   previewLineSans: string[];
+  betterWalkthrough: WalkthroughStep[];
+  punishmentWalkthrough: WalkthroughStep[];
 }
 
 const PIECE_NAMES: Record<string, string> = {
@@ -155,6 +171,7 @@ interface PvMoveStep {
 interface PvSummary {
   sans: string[];
   steps: PvMoveStep[];
+  walkthroughSteps: WalkthroughStep[];
   firstMoveDetails: PvMoveStep | null;
   materialDelta: number;
   endsInMateForSideToMoveStart: boolean;
@@ -164,10 +181,13 @@ function simulatePv(
   fen: string,
   pv: string[],
   perspective: 'white' | 'black',
-  maxPlies = 4,
+  maxPlies = 5,
 ): PvSummary {
   const sans: string[] = [];
   const steps: PvMoveStep[] = [];
+  const walkthroughSteps: WalkthroughStep[] = [
+    { fen, uci: null, san: null, mover: null },
+  ];
   let endsInMateForSideToMoveStart = false;
 
   try {
@@ -201,6 +221,12 @@ function simulatePv(
         isCastle: move.flags.includes('k') || move.flags.includes('q'),
       };
       steps.push(step);
+      walkthroughSteps.push({
+        fen: chess.fen(),
+        uci,
+        san: move.san,
+        mover: move.color === 'w' ? 'white' : 'black',
+      });
       if (chess.isCheckmate() && move.color === startTurn) {
         endsInMateForSideToMoveStart = true;
         break;
@@ -211,6 +237,7 @@ function simulatePv(
     return {
       sans,
       steps,
+      walkthroughSteps,
       firstMoveDetails: steps[0] ?? null,
       materialDelta: endMat - startMat,
       endsInMateForSideToMoveStart,
@@ -219,6 +246,7 @@ function simulatePv(
     return {
       sans: [],
       steps: [],
+      walkthroughSteps: [],
       firstMoveDetails: null,
       materialDelta: 0,
       endsInMateForSideToMoveStart: false,
@@ -534,7 +562,7 @@ export function generateMoveCommentary(params: {
         ? [afterAnalysis.bestMove]
         : [];
 
-  const bestSim = simulatePv(beforeRecord.fen, beforePv, mover, 4);
+  const bestSim = simulatePv(beforeRecord.fen, beforePv, mover, 5);
   const replySim = simulatePv(moveRecord.fen, afterPv, mover, 5);
 
   const evalBeforeText = formatEval(beforeAnalysis.eval);
@@ -696,6 +724,8 @@ export function generateMoveCommentary(params: {
     afterShapes,
     previewShapes,
     previewLineSans,
+    betterWalkthrough: bestSim.walkthroughSteps,
+    punishmentWalkthrough: replySim.walkthroughSteps,
   };
 }
 
@@ -720,11 +750,7 @@ export function pickPracticeCommentary(params: {
 
   let targetPly: number | null = null;
 
-  if (
-    previewTargetPly !== null &&
-    viewPly === previewTargetPly - 1 &&
-    classifications[previewTargetPly]
-  ) {
+  if (previewTargetPly !== null && classifications[previewTargetPly]) {
     targetPly = previewTargetPly;
   } else if (!followingLive && viewPly >= 1 && classifications[viewPly]) {
     targetPly = viewPly;
@@ -768,4 +794,48 @@ export function pickPracticeCommentary(params: {
     nextRecord: plies[targetPly + 1],
     nextAnalysis: analyses[targetPly + 1],
   });
+}
+
+export function getWalkthroughBoardState(
+  walkthrough: ActiveWalkthrough | null,
+  fallbackFen: string,
+  fallbackLastMoveUci: string | null,
+  fallbackShapes: DrawShape[] | undefined,
+): {
+  fen: string;
+  lastMoveUci: string | null;
+  sideToMove: 'white' | 'black';
+  checkColor: 'white' | 'black' | false;
+  shapes: DrawShape[] | undefined;
+} {
+  const step = walkthrough ? walkthrough.steps[walkthrough.stepIndex] : null;
+  const fen = step?.fen ?? fallbackFen;
+  const lastMoveUci = walkthrough ? (step?.uci ?? null) : fallbackLastMoveUci;
+  const sideToMove: 'white' | 'black' = fen.split(' ')[1] === 'b' ? 'black' : 'white';
+
+  let checkColor: 'white' | 'black' | false = false;
+  try {
+    const chess = new Chess(fen);
+    checkColor = chess.inCheck() ? sideToMove : false;
+  } catch {
+    checkColor = false;
+  }
+
+  let shapes = fallbackShapes;
+  if (walkthrough) {
+    const nextStep = walkthrough.steps[walkthrough.stepIndex + 1];
+    if (nextStep?.uci && nextStep.uci.length >= 4) {
+      shapes = [
+        {
+          orig: nextStep.uci.slice(0, 2) as Key,
+          dest: nextStep.uci.slice(2, 4) as Key,
+          brush: walkthrough.kind === 'better' ? 'green' : 'red',
+        },
+      ];
+    } else {
+      shapes = [];
+    }
+  }
+
+  return { fen, lastMoveUci, sideToMove, checkColor, shapes };
 }

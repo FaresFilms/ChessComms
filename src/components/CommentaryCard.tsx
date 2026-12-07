@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Eye, Sparkles } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  Play,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import {
   AI_MODEL_LABELS,
   fetchAiCommentary,
@@ -9,22 +17,31 @@ import {
   type AiCommentaryResult,
 } from '../analysis/aiCommentary';
 import { RATING_META } from '../analysis/classify';
-import type { MoveCommentary } from '../analysis/commentary';
+import type {
+  ActiveWalkthrough,
+  MoveCommentary,
+  WalkthroughStep,
+} from '../analysis/commentary';
 
 interface CommentaryCardProps {
   commentary: MoveCommentary;
   aiModel: AiCoachModel;
-  viewingBeforeMove: boolean;
-  onInspectBefore: () => void;
-  onBackToAfter: () => void;
+  walkthrough: ActiveWalkthrough | null;
+  onStartWalkthrough: (
+    kind: 'better' | 'punishment',
+    steps: WalkthroughStep[],
+  ) => void;
+  onStepWalkthrough: (stepIndex: number) => void;
+  onExitWalkthrough: () => void;
 }
 
 export function CommentaryCard({
   commentary,
   aiModel,
-  viewingBeforeMove,
-  onInspectBefore,
-  onBackToAfter,
+  walkthrough,
+  onStartWalkthrough,
+  onStepWalkthrough,
+  onExitWalkthrough,
 }: CommentaryCardProps) {
   const meta = RATING_META[commentary.rating];
   const cacheKey = getCommentaryCacheKey(commentary, aiModel);
@@ -60,8 +77,18 @@ export function CommentaryCard({
   const activeAi = aiState.key === cacheKey ? aiState.result : null;
   const aiLoading = aiState.key === cacheKey ? aiState.loading : true;
   const modelLabel = AI_MODEL_LABELS[aiModel];
+  const isErrorTier =
+    commentary.rating === 'inaccuracy' ||
+    commentary.rating === 'mistake' ||
+    commentary.rating === 'blunder';
   const showBetter =
     commentary.rating !== 'best' && Boolean(activeAi?.betterMove);
+
+  const hasPunishmentWalkthrough =
+    isErrorTier && commentary.punishmentWalkthrough.length > 1;
+  const hasBetterWalkthrough =
+    commentary.rating !== 'best' && commentary.betterWalkthrough.length > 1;
+  const isWalkthroughActive = walkthrough?.targetPly === commentary.ply;
 
   return (
     <div
@@ -110,48 +137,135 @@ export function CommentaryCard({
         </div>
       )}
 
-      {commentary.refutationLineSan &&
-        (commentary.rating === 'inaccuracy' ||
-          commentary.rating === 'mistake' ||
-          commentary.rating === 'blunder') && (
-          <div className="commentary-refutation">
-            <span>Punishment:</span>{' '}
-            <code className="commentary-pv">{commentary.refutationLineSan}</code>
-          </div>
-        )}
+      {commentary.refutationLineSan && isErrorTier && (
+        <div className="commentary-refutation">
+          <span>Punishment:</span>{' '}
+          <code className="commentary-pv">{commentary.refutationLineSan}</code>
+        </div>
+      )}
 
       {commentary.followUpNote && (
         <p className="commentary-followup">{commentary.followUpNote}</p>
       )}
 
-      {viewingBeforeMove && commentary.previewLineSans.length > 0 && (
-        <div className="commentary-preview-legend">
-          {commentary.previewLineSans.map((san, idx) => (
-            <span key={`${idx}-${san}`} className={`preview-step-chip preview-step-${idx + 1}`}>
-              <span className="preview-step-dot" />
-              <span>
-                {idx + 1}. {san}
-              </span>
+      {isWalkthroughActive && walkthrough ? (
+        <div
+          className={`commentary-walkthrough-box ${
+            walkthrough.kind === 'punishment'
+              ? 'walkthrough-kind-punishment'
+              : 'walkthrough-kind-better'
+          }`}
+        >
+          <div className="walkthrough-header">
+            <span className="walkthrough-title">
+              {walkthrough.kind === 'punishment'
+                ? 'Punishment Walkthrough'
+                : 'Better Line Walkthrough'}
             </span>
-          ))}
-        </div>
-      )}
+            <span className="walkthrough-counter">
+              Step {walkthrough.stepIndex} / {walkthrough.steps.length - 1}
+            </span>
+            <button
+              type="button"
+              className="walkthrough-exit-btn"
+              onClick={onExitWalkthrough}
+            >
+              <X size={12} />
+              <span>Back to Game</span>
+            </button>
+          </div>
 
-      {commentary.rating !== 'best' && Boolean(commentary.betterLineSan || activeAi?.betterMove) && (
-        <div className="commentary-footer">
-          <button
-            type="button"
-            className="commentary-inspect-btn"
-            onClick={viewingBeforeMove ? onBackToAfter : onInspectBefore}
-          >
-            <Eye size={13} />
-            <span>
-              {viewingBeforeMove
-                ? 'Back to Current Position'
-                : 'Preview Better Move on Board'}
-            </span>
-          </button>
+          <div className="walkthrough-chips">
+            {walkthrough.steps.map((step, idx) => (
+              <button
+                key={`${idx}-${step.san ?? 'start'}`}
+                type="button"
+                className={`walkthrough-chip ${
+                  walkthrough.stepIndex === idx ? 'walkthrough-chip-active' : ''
+                }`}
+                onClick={() => onStepWalkthrough(idx)}
+              >
+                {idx === 0 ? 'Start' : `${idx}. ${step.san}`}
+              </button>
+            ))}
+          </div>
+
+          <div className="walkthrough-controls">
+            <button
+              type="button"
+              className="walkthrough-nav-btn"
+              disabled={walkthrough.stepIndex <= 0}
+              onClick={() => onStepWalkthrough(walkthrough.stepIndex - 1)}
+            >
+              <ChevronLeft size={14} />
+              <span>Prev</span>
+            </button>
+            <button
+              type="button"
+              className="walkthrough-nav-btn"
+              disabled={walkthrough.stepIndex >= walkthrough.steps.length - 1}
+              onClick={() => onStepWalkthrough(walkthrough.stepIndex + 1)}
+            >
+              <span>Next</span>
+              <ChevronRight size={14} />
+            </button>
+
+            {walkthrough.kind === 'punishment' && hasBetterWalkthrough && (
+              <button
+                type="button"
+                className="walkthrough-switch-btn"
+                onClick={() =>
+                  onStartWalkthrough('better', commentary.betterWalkthrough)
+                }
+              >
+                <ArrowLeftRight size={12} />
+                <span>Switch to Better Line</span>
+              </button>
+            )}
+
+            {walkthrough.kind === 'better' && hasPunishmentWalkthrough && (
+              <button
+                type="button"
+                className="walkthrough-switch-btn"
+                onClick={() =>
+                  onStartWalkthrough('punishment', commentary.punishmentWalkthrough)
+                }
+              >
+                <ArrowLeftRight size={12} />
+                <span>Switch to Punishment</span>
+              </button>
+            )}
+          </div>
         </div>
+      ) : (
+        (hasPunishmentWalkthrough || hasBetterWalkthrough) && (
+          <div className="commentary-footer">
+            {hasPunishmentWalkthrough && (
+              <button
+                type="button"
+                className="commentary-inspect-btn commentary-btn-punishment"
+                onClick={() =>
+                  onStartWalkthrough('punishment', commentary.punishmentWalkthrough)
+                }
+              >
+                <Play size={13} />
+                <span>Play Out Punishment</span>
+              </button>
+            )}
+            {hasBetterWalkthrough && (
+              <button
+                type="button"
+                className="commentary-inspect-btn commentary-btn-better"
+                onClick={() =>
+                  onStartWalkthrough('better', commentary.betterWalkthrough)
+                }
+              >
+                <Eye size={13} />
+                <span>Play Out Better Line</span>
+              </button>
+            )}
+          </div>
+        )
       )}
     </div>
   );
