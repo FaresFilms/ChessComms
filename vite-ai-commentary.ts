@@ -472,25 +472,49 @@ async function callDeepSeekJson(params: {
   userPrompt: string;
   flashMaxTokens: number;
   proMaxTokens: number;
+  thinking?: boolean;
 }): Promise<Record<string, unknown> | null> {
-  const { apiKey, model, systemPrompt, userPrompt, flashMaxTokens, proMaxTokens } = params;
+  const {
+    apiKey,
+    model,
+    systemPrompt,
+    userPrompt,
+    flashMaxTokens,
+    proMaxTokens,
+    thinking = true,
+  } = params;
 
-  const invokeOnce = async (targetModel: AiCoachModel): Promise<Record<string, unknown> | null> => {
+  const invokeOnce = async (
+    targetModel: AiCoachModel,
+    useThinking: boolean,
+  ): Promise<Record<string, unknown> | null> => {
     const controller = new AbortController();
     const timeoutMs = targetModel === 'deepseek-v4-pro' ? PRO_TIMEOUT_MS : FLASH_TIMEOUT_MS;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-    const upstreamBody = {
-      model: targetModel,
-      thinking: { type: 'enabled' },
-      reasoning_effort: 'low',
-      max_tokens: targetModel === 'deepseek-v4-pro' ? proMaxTokens : flashMaxTokens,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-    };
+    const upstreamBody = useThinking
+      ? {
+          model: targetModel,
+          thinking: { type: 'enabled' },
+          reasoning_effort: 'low',
+          max_tokens: targetModel === 'deepseek-v4-pro' ? proMaxTokens : flashMaxTokens,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }
+      : {
+          model: targetModel,
+          thinking: { type: 'disabled' },
+          temperature: 0.25,
+          max_tokens: Math.max(600, Math.min(flashMaxTokens, 1200)),
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        };
 
     try {
       const upstream = await fetch('https://api.deepseek.com/chat/completions', {
@@ -514,7 +538,7 @@ async function callDeepSeekJson(params: {
       const rawContent = data.choices?.[0]?.message?.content;
       if (typeof rawContent !== 'string' || !rawContent.trim()) {
         console.warn(
-          `[ai-commentary] DeepSeek (${targetModel}) empty content (finish=${data.choices?.[0]?.finish_reason ?? 'unknown'})`,
+          `[ai-commentary] DeepSeek (${targetModel}) empty content (finish=${data.choices?.[0]?.finish_reason ?? 'unknown'}, thinking=${useThinking})`,
         );
         return null;
       }
@@ -529,12 +553,16 @@ async function callDeepSeekJson(params: {
     }
   };
 
-  const primary = await invokeOnce(model);
+  const primary = await invokeOnce(model, thinking);
   if (primary) return primary;
 
   if (model === 'deepseek-v4-pro') {
-    console.warn('[ai-commentary] Falling back to deepseek-flash after deepseek-v4-pro failure');
-    return invokeOnce('deepseek-flash');
+    console.warn('[ai-commentary] Falling back to deepseek-flash (non-thinking) after deepseek-v4-pro failure');
+    return invokeOnce('deepseek-flash', false);
+  }
+  if (thinking) {
+    console.warn('[ai-commentary] Retrying deepseek-flash with thinking disabled after empty/failed response');
+    return invokeOnce('deepseek-flash', false);
   }
   return null;
 }
@@ -643,8 +671,8 @@ export function aiCommentaryPlugin(): Plugin {
           model,
           systemPrompt: SYSTEM_PROMPT,
           userPrompt,
-          flashMaxTokens: 2000,
-          proMaxTokens: 4500,
+          flashMaxTokens: 4096,
+          proMaxTokens: 8192,
         });
 
         if (parsed && typeof parsed.why === 'string' && parsed.why.trim()) {
@@ -670,8 +698,8 @@ export function aiCommentaryPlugin(): Plugin {
               model,
               systemPrompt: SYSTEM_PROMPT,
               userPrompt: retryPrompt,
-              flashMaxTokens: 2000,
-              proMaxTokens: 4500,
+              flashMaxTokens: 4096,
+              proMaxTokens: 8192,
             });
             if (retried && typeof retried.why === 'string' && retried.why.trim()) {
               parsed = retried;
@@ -760,8 +788,9 @@ export function aiCommentaryPlugin(): Plugin {
           model,
           systemPrompt: HINT_SYSTEM_PROMPT,
           userPrompt,
-          flashMaxTokens: 1600,
-          proMaxTokens: 3500,
+          flashMaxTokens: 300,
+          proMaxTokens: 6000,
+          thinking: model === 'deepseek-v4-pro',
         });
 
         if (!parsed || typeof parsed.hint !== 'string' || !parsed.hint.trim()) {

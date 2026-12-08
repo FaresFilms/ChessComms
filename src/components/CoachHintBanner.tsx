@@ -45,6 +45,7 @@ export function CoachHintBanner({
   const latestParamsRef = useRef<AiHintParams | null>(hintParams);
   latestParamsRef.current = hintParams;
 
+  const [retryCount, setRetryCount] = useState(0);
   const [state, setState] = useState<{
     key: string;
     text: string | null;
@@ -79,7 +80,7 @@ export function CoachHintBanner({
     return () => {
       controller.abort();
     };
-  }, [cacheKey]);
+  }, [cacheKey, retryCount]);
 
   const activeText = state.key === cacheKey ? state.text : null;
   const isLoading = !bestMoveSan || (state.key === cacheKey ? state.loading : true);
@@ -101,11 +102,22 @@ export function CoachHintBanner({
           </button>
         )}
       </div>
-      <p className="coach-hint-body">
-        {isLoading
-          ? 'Coach is looking at the board...'
-          : activeText ?? 'Coach hint unavailable right now.'}
-      </p>
+      {isLoading ? (
+        <p className="coach-hint-body">Coach is looking at the board...</p>
+      ) : activeText ? (
+        <p className="coach-hint-body">{activeText}</p>
+      ) : (
+        <div className="walkthrough-header">
+          <p className="coach-hint-body">Coach hint unavailable right now.</p>
+          <button
+            type="button"
+            className="coach-hint-reveal-btn"
+            onClick={() => setRetryCount((n) => n + 1)}
+          >
+            Retry
+          </button>
+        </div>
+      )}
     </div>
   );
 }
