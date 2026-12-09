@@ -3,6 +3,12 @@
   "name": "ChessComms — Chess.com Game Recorder",
   "version": "1.0.0",
   "description": "Automatically records your finished Chess.com games and sends them to ChessComms for Stockfish + DeepSeek AI coaching.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "chesscomms-recorder@faresfilms.app",
+      "strict_min_version": "109.0"
+    }
+  },
   "permissions": ["storage", "activeTab"],
   "host_permissions": [
     "https://www.chess.com/*",
@@ -25,6 +31,7 @@
     }
   },
   "background": {
+    "scripts": ["background.js"],
     "service_worker": "background.js"
   },
   "content_scripts": [

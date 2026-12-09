@@ -81,6 +81,23 @@ body {
   background: #91c75a;
 }
 
+.btn-warning {
+  width: 100%;
+  margin-bottom: 8px;
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: rgba(250, 204, 21, 0.18);
+  color: #fde047;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-warning:hover {
+  background: rgba(250, 204, 21, 0.28);
+}
+
 .btn-secondary {
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 7px;

@@ -2,6 +2,7 @@ const DEFAULT_SERVER_URL = 'https://chesscomms-6uv5k.ondigitalocean.app';
 
 const statusDot = document.getElementById('status-dot');
 const openSiteLink = document.getElementById('open-site-link');
+const grantPermsBtn = document.getElementById('grant-perms-btn');
 const captureBtn = document.getElementById('capture-btn');
 const captureMsg = document.getElementById('capture-msg');
 const recentList = document.getElementById('recent-list');
@@ -22,6 +23,19 @@ async function loadState() {
 
   serverInput.value = serverUrl;
   openSiteLink.href = `${serverUrl}/?tab=analyze`;
+
+  // In Firefox MV3, host permissions may need a one-time user click to grant
+  try {
+    const requiredOrigins = ['https://www.chess.com/*', `${serverUrl}/*`];
+    const hasPerms = await chrome.permissions.contains({ origins: requiredOrigins });
+    if (!hasPerms) {
+      grantPermsBtn.classList.remove('hidden');
+    } else {
+      grantPermsBtn.classList.add('hidden');
+    }
+  } catch {
+    grantPermsBtn.classList.add('hidden');
+  }
 
   // Ping server & sync recent games
   let games = Array.isArray(stored.recentGames) ? stored.recentGames : [];
@@ -84,6 +98,28 @@ function renderRecent(games, serverUrl) {
     recentList.appendChild(item);
   }
 }
+
+grantPermsBtn.addEventListener('click', async () => {
+  const serverUrl = serverInput.value.trim().replace(/\/+$/, '') || DEFAULT_SERVER_URL;
+  try {
+    const granted = await chrome.permissions.request({
+      origins: [
+        'https://www.chess.com/*',
+        'https://api.chess.com/*',
+        `${serverUrl}/*`,
+      ],
+    });
+    if (granted) {
+      grantPermsBtn.classList.add('hidden');
+      showMsg('Permissions enabled! Reload any open Chess.com tab once.');
+      void loadState();
+    } else {
+      showMsg('Permission prompt was dismissed.', true);
+    }
+  } catch (err) {
+    showMsg(err instanceof Error ? err.message : 'Could not request permissions.', true);
+  }
+});
 
 captureBtn.addEventListener('click', async () => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
