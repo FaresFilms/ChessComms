@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Chess, type Color, type Square } from 'chess.js';
 import type { Plugin, PreviewServer, ViteDevServer } from 'vite';
+import { findLessonById, formatLessonsForPrompt } from './src/analysis/coachLessons.ts';
 
 type AiCoachModel = 'deepseek-flash' | 'deepseek-v4-pro';
 
@@ -34,6 +35,48 @@ interface HintRequestBody {
 interface AiCommentaryPayload {
   why: string;
   betterMove: string | null;
+  lesson: {
+    id: string;
+    number: number;
+    title: string;
+    sourceTitle: string;
+    sourceUrl: string;
+  } | null;
+}
+
+interface GameReviewKeyMoment {
+  moveNumber: number;
+  mover: 'white' | 'black';
+  san: string;
+  rating: string;
+  evalBefore: string;
+  evalAfter: string;
+  betterLineSan?: string | null;
+  refutationLineSan?: string | null;
+}
+
+interface GameReviewRequestBody {
+  model?: string;
+  gameId?: string;
+  white?: string;
+  black?: string;
+  result?: string;
+  playedAs?: string;
+  whiteAccuracy?: number | null;
+  blackAccuracy?: number | null;
+  keyMoments?: GameReviewKeyMoment[];
+}
+
+interface GameReviewPayload {
+  summary: string;
+  turningPoints: string[];
+  lessonsApplied: Array<{
+    id: string;
+    number: number;
+    title: string;
+    sourceUrl: string;
+    takeaway: string;
+  }>;
 }
 
 interface AiHintPayload {
@@ -44,6 +87,7 @@ const MAX_CACHE_ENTRIES = 500;
 const FLASH_TIMEOUT_MS = 25000;
 const PRO_TIMEOUT_MS = 45000;
 const responseCache = new Map<string, AiCommentaryPayload>();
+const reviewCache = new Map<string, GameReviewPayload>();
 const hintCache = new Map<string, AiHintPayload>();
 
 const PIECE_NAMES: Record<string, string> = {
@@ -580,8 +624,18 @@ Strict accuracy & grounding rules (CRITICAL):
    - For "inaccuracy", "mistake", or "blunder": explain what the played move concedes, blocks, or exposes AS OPPOSED TO Stockfish's recommended continuation, walking through the concrete sequence in plain English. Be proportional—if it's a minor inaccuracy, acknowledge it is playable while explaining the subtle edge Stockfish's idea gets.
    - For "best", "excellent", or "good": explain why this move works well AS OPPOSED TO passive/natural alternatives or traps—and if "excellent"/"good", briefly contrast it with Stockfish's #1 line if provided.
 6. For "betterMove": write 1-2 clear sentences explaining step-by-step why Stockfish's top line works as opposed to the move played (or null if rating is "best").
-7. Respond ONLY with a valid JSON object matching this exact format:
-{"why": "2-3 sentence grounded explanation with an 'as opposed to...' comparison.", "betterMove": "1-2 sentence grounded explanation of the better line, or null if rating is best."}`;
+7. Lesson Recall: You are given a list of Core Chess Coach Lessons (each with an [id]). If one of those lessons genuinely and clearly applies to this move (either executed well or violated), set "lessonId" to that exact id and briefly reinforce that principle naturally. If none clearly fits, set "lessonId" to null.
+8. Respond ONLY with a valid JSON object matching this exact format:
+{"why": "2-3 sentence grounded explanation with an 'as opposed to...' comparison.", "betterMove": "1-2 sentence grounded explanation of the better line, or null if rating is best.", "lessonId": "exact-lesson-id or null"}`;
+
+const GAME_REVIEW_SYSTEM_PROMPT = `You are a practical chess coach reviewing a completed game analyzed by Stockfish.
+Strict rules:
+1. Stay 100% grounded in the provided game header, accuracy stats, key turning points, and Stockfish lines. NEVER invent moves or results that contradict the data.
+2. Write "summary": 2-4 crisp, encouraging, honest sentences summarizing how the game went for the player (opening, middlegame/endgame swing, biggest takeaway).
+3. Write "turningPoints": 2-4 concise bullet strings explaining the biggest moments (mistakes, missed tactics, or great moves) with concrete "as opposed to..." insight.
+4. Write "lessonsApplied": pick 1-3 lessons from the provided Core Chess Coach Lessons list that genuinely apply to this game, returning each with its exact "id" and a 1-sentence "takeaway" tailored to this game.
+5. Respond ONLY with valid JSON:
+{"summary": "...", "turningPoints": ["...", "..."], "lessonsApplied": [{"id": "exact-lesson-id", "takeaway": "..."}]}`;
 
 const HINT_SYSTEM_PROMPT = `You are a Socratic chess coach giving the player a subtle nudge BEFORE they move.
 Strict rules:
@@ -630,7 +684,7 @@ export function aiCommentaryPlugin(): Plugin {
         const refutationLineSan =
           typeof body.refutationLineSan === 'string' ? body.refutationLineSan.trim() : null;
 
-        const cacheKey = `v4|${model}|${beforeFen}|${playedUci}|${rating}|${betterLineSan ?? ''}|${refutationLineSan ?? ''}`;
+        const cacheKey = `v5|${model}|${beforeFen}|${playedUci}|${rating}|${betterLineSan ?? ''}|${refutationLineSan ?? ''}`;
         const cached = responseCache.get(cacheKey);
         if (cached) {
           sendJson(res, 200, cached);
@@ -662,6 +716,9 @@ export function aiCommentaryPlugin(): Plugin {
           annotatedRefutation
             ? `\nStockfish best continuation AFTER move (annotated):\n${annotatedRefutation}`
             : null,
+          '',
+          '=== CORE CHESS COACH LESSONS (Recall if relevant) ===',
+          formatLessonsForPrompt(),
         ]
           .filter((item) => item !== null)
           .join('\n');
@@ -712,6 +769,9 @@ export function aiCommentaryPlugin(): Plugin {
           return;
         }
 
+        const matchedLesson =
+          typeof parsed.lessonId === 'string' ? findLessonById(parsed.lessonId) : null;
+
         const result: AiCommentaryPayload = {
           why: parsed.why.trim(),
           betterMove:
@@ -720,6 +780,15 @@ export function aiCommentaryPlugin(): Plugin {
               : typeof parsed.betterMove === 'string' && parsed.betterMove.trim()
                 ? parsed.betterMove.trim()
                 : null,
+          lesson: matchedLesson
+            ? {
+                id: matchedLesson.id,
+                number: matchedLesson.number,
+                title: matchedLesson.title,
+                sourceTitle: matchedLesson.sourceTitle,
+                sourceUrl: matchedLesson.sourceUrl,
+              }
+            : null,
         };
 
         setBoundedCache(responseCache, cacheKey, result);
@@ -805,6 +874,118 @@ export function aiCommentaryPlugin(): Plugin {
         const msg = err instanceof Error ? err.message : 'AI hint error';
         console.warn(`[ai-hint] ${msg}`);
         sendJson(res, 502, { error: 'AI hint unavailable' });
+      }
+    });
+
+    server.middlewares.use('/api/game-review', async (req, res, next) => {
+      const pathOnly = (req.url || '/').split('?')[0];
+      if (req.method !== 'POST' || (pathOnly !== '/' && pathOnly !== '')) {
+        next();
+        return;
+      }
+
+      const apiKey = getDeepSeekApiKey();
+      if (!apiKey) {
+        sendJson(res, 503, { error: 'DEEPSEEK_API_KEY not configured' });
+        return;
+      }
+
+      try {
+        const body = await readJsonBody<GameReviewRequestBody>(req);
+        const moments = Array.isArray(body.keyMoments) ? body.keyMoments.slice(0, 12) : [];
+        if (moments.length === 0) {
+          sendJson(res, 400, { error: 'keyMoments required' });
+          return;
+        }
+
+        const model = resolveModel(body.model);
+        const gameKey =
+          typeof body.gameId === 'string' && body.gameId.trim()
+            ? body.gameId.trim()
+            : `${body.white ?? 'w'}|${body.black ?? 'b'}|${moments.map((m) => `${m.moveNumber}${m.san}`).join(',')}`;
+        const cacheKey = `v5|review|${model}|${gameKey}`;
+        const cached = reviewCache.get(cacheKey);
+        if (cached) {
+          sendJson(res, 200, cached);
+          return;
+        }
+
+        const momentsText = moments
+          .map((m) => {
+            const tag = `${m.moveNumber}${m.mover === 'black' ? '...' : '.'} ${m.san}`;
+            const extra = [
+              m.betterLineSan ? `best: ${m.betterLineSan}` : null,
+              m.refutationLineSan ? `refutation: ${m.refutationLineSan}` : null,
+            ]
+              .filter(Boolean)
+              .join(' | ');
+            return `- ${tag} [${m.rating}] (${m.evalBefore} -> ${m.evalAfter})${extra ? ` — ${extra}` : ''}`;
+          })
+          .join('\n');
+
+        const userPrompt = [
+          `Players: White ${body.white ?? 'White'} vs Black ${body.black ?? 'Black'}`,
+          `User played as: ${body.playedAs === 'black' ? 'Black' : 'White'}`,
+          `Result: ${body.result ?? '*'}`,
+          `Accuracy: White ${body.whiteAccuracy !== null && body.whiteAccuracy !== undefined ? `${body.whiteAccuracy.toFixed(1)}%` : '?'} | Black ${body.blackAccuracy !== null && body.blackAccuracy !== undefined ? `${body.blackAccuracy.toFixed(1)}%` : '?'}`,
+          '',
+          'Key moments (Stockfish d18):',
+          momentsText,
+          '',
+          '=== CORE CHESS COACH LESSONS ===',
+          formatLessonsForPrompt(),
+        ].join('\n');
+
+        const parsed = await callDeepSeekJson({
+          apiKey,
+          model,
+          systemPrompt: GAME_REVIEW_SYSTEM_PROMPT,
+          userPrompt,
+          flashMaxTokens: 3500,
+          proMaxTokens: 7000,
+        });
+
+        if (!parsed || typeof parsed.summary !== 'string' || !parsed.summary.trim()) {
+          sendJson(res, 502, { error: 'Game review unavailable' });
+          return;
+        }
+
+        const turningPoints = Array.isArray(parsed.turningPoints)
+          ? parsed.turningPoints
+              .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+              .map((t) => t.trim())
+              .slice(0, 5)
+          : [];
+
+        const rawLessons = Array.isArray(parsed.lessonsApplied) ? parsed.lessonsApplied : [];
+        const lessonsApplied: GameReviewPayload['lessonsApplied'] = [];
+        for (const item of rawLessons) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as { id?: unknown; takeaway?: unknown };
+          const lesson = typeof rec.id === 'string' ? findLessonById(rec.id) : null;
+          if (!lesson || typeof rec.takeaway !== 'string' || !rec.takeaway.trim()) continue;
+          if (lessonsApplied.some((l) => l.id === lesson.id)) continue;
+          lessonsApplied.push({
+            id: lesson.id,
+            number: lesson.number,
+            title: lesson.title,
+            sourceUrl: lesson.sourceUrl,
+            takeaway: rec.takeaway.trim(),
+          });
+        }
+
+        const result: GameReviewPayload = {
+          summary: parsed.summary.trim(),
+          turningPoints,
+          lessonsApplied,
+        };
+
+        setBoundedCache(reviewCache, cacheKey, result);
+        sendJson(res, 200, result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Game review error';
+        console.warn(`[ai-review] ${msg}`);
+        sendJson(res, 502, { error: 'Game review unavailable' });
       }
     });
   };

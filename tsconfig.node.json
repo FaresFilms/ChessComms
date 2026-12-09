@@ -12,5 +12,5 @@
     "noEmit": true,
     "strict": true
   },
-  "include": ["vite.config.ts", "vite-local-chess.ts", "vite-ai-commentary.ts"]
+  "include": ["vite.config.ts", "vite-local-chess.ts", "vite-ai-commentary.ts", "vite-games-store.ts", "src/analysis/coachLessons.ts"]
 }

@@ -8,6 +8,7 @@ import {
   Cpu,
   Eye,
   EyeOff,
+  History,
   Lightbulb,
   MessageSquareText,
   Plus,
@@ -45,6 +46,7 @@ import { CoachHintBanner } from './components/CoachHintBanner';
 import { CommentaryCard } from './components/CommentaryCard';
 import { EvalBar } from './components/EvalBar';
 import { EvalGraph } from './components/EvalGraph';
+import { GameAnalysisView } from './components/GameAnalysisView';
 import { MoveList } from './components/MoveList';
 import { PlayerBar } from './components/PlayerBar';
 import { StockfishBot } from './engine/bot';
@@ -69,8 +71,22 @@ import type {
 } from './types';
 
 export function App() {
+  const [initialAnalyzeGameId] = useState<string | null>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('game');
+    } catch {
+      return null;
+    }
+  });
   const [urlInput, setUrlInput] = useState('');
-  const [mode, setMode] = useState<'lichess' | 'local' | 'practice'>('lichess');
+  const [mode, setMode] = useState<'lichess' | 'local' | 'practice' | 'analyze'>(() => {
+    try {
+      const p = new URLSearchParams(window.location.search);
+      return p.has('game') || p.get('tab') === 'analyze' ? 'analyze' : 'lichess';
+    } catch {
+      return 'lichess';
+    }
+  });
   const [gameId, setGameId] = useState<string | null>(null);
   const [streamState, setStreamState] = useState<StreamState>('idle');
   const [statusMessage, setStatusMessage] = useState<string>('');
@@ -624,6 +640,7 @@ export function App() {
 
   // Keyboard navigation (steps walkthrough if active, otherwise game plies)
   useEffect(() => {
+    if (mode === 'analyze') return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -667,7 +684,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewPly, latestPly, handleSelectPly, walkthrough]);
+  }, [mode, viewPly, latestPly, handleSelectPly, walkthrough]);
 
   // Classify all moves whose before & after analyses are finalized
   const classifications = useMemo(() => {
@@ -875,56 +892,79 @@ export function App() {
             <Bot size={16} />
             <span>Practice vs Bot</span>
           </button>
+          <button
+            type="button"
+            className={`btn btn-secondary ${mode === 'analyze' ? 'btn-local-active' : ''}`}
+            onClick={() => {
+              streamRef.current?.stop();
+              localStopRef.current?.();
+              botRef.current?.cancelPending();
+              setMode('analyze');
+            }}
+            title="Full game analysis of recorded Chess.com games & PGNs with Slowrun lessons"
+          >
+            <History size={16} />
+            <span>Analyze Games</span>
+          </button>
         </form>
 
-        <div className="topbar-actions">
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() =>
-              setOrientation((o) => (o === 'white' ? 'black' : 'white'))
-            }
-            title="Flip board"
-          >
-            <ArrowLeftRight size={16} />
-            <span>Flip</span>
-          </button>
-
-          <button
-            type="button"
-            className={`btn btn-ghost ${showBestMoveArrow ? 'btn-active' : ''}`}
-            onClick={() => setShowBestMoveArrow((v) => !v)}
-            title="Toggle engine best move arrow"
-          >
-            {showBestMoveArrow ? <Eye size={16} /> : <EyeOff size={16} />}
-            <span>Best Move</span>
-          </button>
-
-          {gameId && mode !== 'practice' && (
+        {mode !== 'analyze' && (
+          <div className="topbar-actions">
             <button
               type="button"
               className="btn btn-ghost"
-              onClick={() => (mode === 'local' ? startLocalEvent() : startWatching(gameId))}
-              title="Force fresh resync"
+              onClick={() =>
+                setOrientation((o) => (o === 'white' ? 'black' : 'white'))
+              }
+              title="Flip board"
             >
-              <RefreshCw size={16} />
-              <span>Resync</span>
+              <ArrowLeftRight size={16} />
+              <span>Flip</span>
             </button>
-          )}
 
-          {plies.length > 0 && !followingLive && (
             <button
               type="button"
-              className="btn btn-live-jump"
-              onClick={() => handleSelectPly(latestPly)}
+              className={`btn btn-ghost ${showBestMoveArrow ? 'btn-active' : ''}`}
+              onClick={() => setShowBestMoveArrow((v) => !v)}
+              title="Toggle engine best move arrow"
             >
-              <Radio size={15} />
-              <span>Back to Live</span>
+              {showBestMoveArrow ? <Eye size={16} /> : <EyeOff size={16} />}
+              <span>Best Move</span>
             </button>
-          )}
-        </div>
+
+            {gameId && mode !== 'practice' && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => (mode === 'local' ? startLocalEvent() : startWatching(gameId))}
+                title="Force fresh resync"
+              >
+                <RefreshCw size={16} />
+                <span>Resync</span>
+              </button>
+            )}
+
+            {plies.length > 0 && !followingLive && (
+              <button
+                type="button"
+                className="btn btn-live-jump"
+                onClick={() => handleSelectPly(latestPly)}
+              >
+                <Radio size={15} />
+                <span>Back to Live</span>
+              </button>
+            )}
+          </div>
+        )}
       </header>
 
+      {mode === 'analyze' ? (
+        <GameAnalysisView
+          initialGameId={initialAnalyzeGameId}
+          aiModel={aiModel}
+          onChangeAiModel={updateAiModel}
+        />
+      ) : (
       <main className="main-grid">
         <section className="stage-column">
           {walkthrough && (
@@ -1329,6 +1369,7 @@ export function App() {
           />
         </aside>
       </main>
+      )}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -139,6 +140,21 @@ export function CommentaryCard({
             Retry
           </button>
         </div>
+      )}
+
+      {activeAi?.lesson && (
+        <a
+          href={activeAi.lesson.sourceUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="commentary-lesson-pill"
+          title={`${activeAi.lesson.sourceTitle} — Click to watch video`}
+        >
+          <BookOpen size={12} />
+          <span>
+            Lesson #{activeAi.lesson.number}: {activeAi.lesson.title}
+          </span>
+        </a>
       )}
 
       {showBetter && activeAi?.betterMove && (

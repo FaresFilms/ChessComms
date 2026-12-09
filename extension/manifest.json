@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "ChessComms — Chess.com Game Recorder",
+  "version": "1.0.0",
+  "description": "Automatically records your finished Chess.com games and sends them to ChessComms for Stockfish + DeepSeek AI coaching.",
+  "permissions": ["storage", "activeTab"],
+  "host_permissions": [
+    "https://www.chess.com/*",
+    "https://api.chess.com/*",
+    "https://chesscomms-6uv5k.ondigitalocean.app/*",
+    "http://localhost:*/*"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ChessComms Recorder",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.chess.com/game/*",
+        "https://www.chess.com/play/*",
+        "https://www.chess.com/analysis*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

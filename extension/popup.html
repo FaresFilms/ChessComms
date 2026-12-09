@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ChessComms Recorder</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="popup-shell">
+      <header class="popup-header">
+        <div class="popup-brand">
+          <span class="status-dot" id="status-dot"></span>
+          <h1>ChessComms</h1>
+        </div>
+        <a id="open-site-link" class="open-link" href="#" target="_blank" rel="noreferrer">
+          Open Site →
+        </a>
+      </header>
+
+      <p class="popup-sub">
+        Automatically records finished Chess.com games for Stockfish + DeepSeek AI review.
+      </p>
+
+      <div class="popup-actions">
+        <button id="capture-btn" class="btn-primary" type="button">
+          Capture Current Game
+        </button>
+      </div>
+
+      <div id="capture-msg" class="capture-msg hidden"></div>
+
+      <section class="recent-section">
+        <div class="section-title">Recent Recorded Games</div>
+        <div id="recent-list" class="recent-list"></div>
+      </section>
+
+      <section class="settings-section">
+        <label class="settings-label" for="server-url-input">ChessComms Server URL</label>
+        <div class="settings-row">
+          <input id="server-url-input" type="url" placeholder="https://chesscomms-6uv5k.ondigitalocean.app" />
+          <button id="save-url-btn" class="btn-secondary" type="button">Save</button>
+        </div>
+      </section>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

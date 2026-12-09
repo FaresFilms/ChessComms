@@ -7,15 +7,48 @@ export const AI_MODEL_LABELS: Record<AiCoachModel, string> = {
   'deepseek-v4-pro': 'V4 Pro',
 };
 
+export interface RecalledLesson {
+  id: string;
+  number: number;
+  title: string;
+  sourceTitle: string;
+  sourceUrl: string;
+}
+
 export interface AiCommentaryResult {
   why: string;
   betterMove: string | null;
+  lesson?: RecalledLesson | null;
+}
+
+export interface GameReviewKeyMoment {
+  moveNumber: number;
+  mover: 'white' | 'black';
+  san: string;
+  rating: string;
+  evalBefore: string;
+  evalAfter: string;
+  betterLineSan?: string | null;
+  refutationLineSan?: string | null;
+}
+
+export interface AiGameReviewResult {
+  summary: string;
+  turningPoints: string[];
+  lessonsApplied: Array<{
+    id: string;
+    number: number;
+    title: string;
+    sourceUrl: string;
+    takeaway: string;
+  }>;
 }
 
 const aiCache = new Map<string, AiCommentaryResult>();
 const inFlight = new Map<string, Promise<AiCommentaryResult | null>>();
 const hintCache = new Map<string, string>();
 const hintInFlight = new Map<string, Promise<string | null>>();
+const reviewCache = new Map<string, AiGameReviewResult>();
 
 export interface AiHintParams {
   model: AiCoachModel;
@@ -150,6 +183,7 @@ export async function fetchAiCommentary(
             typeof data.betterMove === 'string' && data.betterMove.trim()
               ? data.betterMove.trim()
               : null,
+          lesson: data.lesson ?? null,
         };
         aiCache.set(key, parsed);
         return parsed;
@@ -176,4 +210,40 @@ export async function fetchAiCommentary(
       resolve(signal.aborted ? null : val);
     });
   });
+}
+
+export async function fetchAiGameReview(params: {
+  model: AiCoachModel;
+  gameId: string;
+  white: string;
+  black: string;
+  result: string;
+  playedAs: 'white' | 'black';
+  whiteAccuracy: number | null;
+  blackAccuracy: number | null;
+  keyMoments: GameReviewKeyMoment[];
+}): Promise<AiGameReviewResult | null> {
+  const key = `${params.model}|${params.gameId}|${params.keyMoments.length}`;
+  const cached = reviewCache.get(key);
+  if (cached) return cached;
+
+  try {
+    const res = await fetch('/api/game-review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<AiGameReviewResult>;
+    if (typeof data.summary !== 'string' || !data.summary.trim()) return null;
+    const parsed: AiGameReviewResult = {
+      summary: data.summary.trim(),
+      turningPoints: Array.isArray(data.turningPoints) ? data.turningPoints : [],
+      lessonsApplied: Array.isArray(data.lessonsApplied) ? data.lessonsApplied : [],
+    };
+    reviewCache.set(key, parsed);
+    return parsed;
+  } catch {
+    return null;
+  }
 }
