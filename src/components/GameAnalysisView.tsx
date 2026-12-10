@@ -12,6 +12,8 @@ import {
   RefreshCw,
   Sparkles,
   Trash2,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {
   AI_MODEL_LABELS,
@@ -37,6 +39,12 @@ import {
   saveRecordedGame,
   type RecordedGame,
 } from '../analysis/gamesClient';
+import {
+  isSoundEnabled,
+  playMoveSound,
+  preloadSounds,
+  setSoundEnabled as persistSoundEnabled,
+} from '../analysis/sounds';
 import { StockfishManager } from '../engine/stockfish';
 import type { MoveClassification, PlyRecord, PositionAnalysis } from '../types';
 import { AccuracyPanel } from './AccuracyPanel';
@@ -100,6 +108,28 @@ export function GameAnalysisView({
   const [reviewError, setReviewError] = useState(false);
 
   const engineRef = useRef<StockfishManager | null>(null);
+  const [soundEnabled, setSoundEnabledState] = useState(() => isSoundEnabled());
+  const toggleSound = useCallback(() => {
+    setSoundEnabledState((prev) => {
+      const next = !prev;
+      persistSoundEnabled(next);
+      return next;
+    });
+  }, []);
+  const prevSoundViewRef = useRef<{
+    gameId: string | null;
+    ply: number;
+    san: string | null;
+  }>({ gameId: null, ply: 0, san: null });
+  const prevWalkthroughStepRef = useRef<{
+    key: string;
+    stepIndex: number;
+    san: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    preloadSounds();
+  }, []);
 
   useEffect(() => {
     const manager = new StockfishManager((nextAnalyses, nextAnalyzingPly) => {
@@ -223,6 +253,59 @@ export function GameAnalysisView({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [viewPly, latestPly, handleSelectPly, walkthrough]);
+
+  useEffect(() => {
+    if (walkthrough) return;
+    const prev = prevSoundViewRef.current;
+    const currentSan = plies[viewPly]?.san ?? null;
+
+    if (prev.gameId !== selectedId) {
+      prevSoundViewRef.current = { gameId: selectedId, ply: viewPly, san: currentSan };
+      return;
+    }
+    if (prev.ply === viewPly) {
+      if (prev.san !== currentSan) {
+        prevSoundViewRef.current = { gameId: selectedId, ply: viewPly, san: currentSan };
+      }
+      return;
+    }
+
+    const prevPly = prev.ply;
+    const prevSan = prev.san;
+    prevSoundViewRef.current = { gameId: selectedId, ply: viewPly, san: currentSan };
+
+    if (viewPly > prevPly) {
+      playMoveSound({ san: currentSan });
+    } else {
+      playMoveSound({ san: prevSan ?? currentSan });
+    }
+  }, [selectedId, viewPly, plies, walkthrough]);
+
+  useEffect(() => {
+    if (!walkthrough) {
+      prevWalkthroughStepRef.current = null;
+      return;
+    }
+    const key = `${walkthrough.kind}-${walkthrough.targetPly}`;
+    const stepIndex = walkthrough.stepIndex;
+    const stepSan = walkthrough.steps[stepIndex]?.san ?? null;
+    const prev = prevWalkthroughStepRef.current;
+    prevWalkthroughStepRef.current = { key, stepIndex, san: stepSan };
+
+    if (!prev || prev.key !== key) {
+      if (stepIndex > 0) {
+        playMoveSound({ san: stepSan });
+      }
+      return;
+    }
+    if (prev.stepIndex !== stepIndex) {
+      if (stepIndex > prev.stepIndex) {
+        playMoveSound({ san: stepSan });
+      } else {
+        playMoveSound({ san: prev.san ?? stepSan });
+      }
+    }
+  }, [walkthrough]);
 
   const classifications = useMemo(() => {
     const result: Record<number, MoveClassification> = {};
@@ -512,6 +595,15 @@ export function GameAnalysisView({
             >
               <BookOpen size={14} />
               <span>Slowrun Lessons ({COACH_LESSONS.length})</span>
+            </button>
+            <button
+              type="button"
+              className={`btn btn-ghost btn-sm ${soundEnabled ? 'btn-active' : ''}`}
+              onClick={toggleSound}
+              title={soundEnabled ? 'Mute board sounds' : 'Unmute board sounds'}
+            >
+              {soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+              <span>{soundEnabled ? 'Sound' : 'Muted'}</span>
             </button>
             {selectedGame && (
               <button

@@ -24,7 +24,7 @@ interface ChessBoardProps {
   showBestMoveArrow: boolean;
   badge: BoardBadge | null;
   enableBoardInput?: boolean;
-  movableColor?: 'white' | 'black';
+  movableColor?: 'white' | 'black' | 'both';
   dests?: Map<Key, Key[]>;
   checkColor?: 'white' | 'black' | boolean;
   hintMoveUci?: string | null;
@@ -58,6 +58,7 @@ export function ChessBoard({
 }: ChessBoardProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const apiRef = useRef<Api | null>(null);
+  const prevFenRef = useRef<string>(fen);
   const onMoveRef = useRef(onMove);
   onMoveRef.current = onMove;
 
@@ -66,7 +67,7 @@ export function ChessBoard({
     const api = Chessground(containerRef.current, {
       fen,
       orientation,
-      viewOnly: !enableBoardInput,
+      viewOnly: false,
       coordinates: false,
       animation: { enabled: true, duration: 180 },
       highlight: { lastMove: true, check: true },
@@ -82,8 +83,9 @@ export function ChessBoard({
         },
       },
       drawable: {
-        enabled: false,
+        enabled: true,
         visible: true,
+        eraseOnClick: true,
         autoShapes: [],
         brushes: {
           green: { key: 'g', color: '#15781B', opacity: 1, lineWidth: 10 },
@@ -144,7 +146,7 @@ export function ChessBoard({
     api.set({
       fen,
       orientation,
-      viewOnly: !enableBoardInput,
+      viewOnly: false,
       turnColor: turn,
       check: checkColor,
       lastMove,
@@ -160,11 +162,16 @@ export function ChessBoard({
         },
       },
       drawable: {
-        enabled: false,
+        enabled: true,
         visible: true,
+        eraseOnClick: true,
         autoShapes,
       },
     });
+    if (prevFenRef.current !== fen) {
+      prevFenRef.current = fen;
+      api.setShapes([]);
+    }
   }, [
     fen,
     orientation,

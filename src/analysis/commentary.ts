@@ -734,6 +734,7 @@ export function pickPracticeCommentary(params: {
   analyses: Record<number, PositionAnalysis>;
   classifications: Record<number, MoveClassification>;
   playerColor: 'white' | 'black';
+  anySide?: boolean;
   viewPly: number;
   followingLive: boolean;
   previewTargetPly: number | null;
@@ -743,6 +744,7 @@ export function pickPracticeCommentary(params: {
     analyses,
     classifications,
     playerColor,
+    anySide = false,
     viewPly,
     followingLive,
     previewTargetPly,
@@ -757,7 +759,7 @@ export function pickPracticeCommentary(params: {
   } else {
     for (let i = plies.length - 1; i >= 1; i--) {
       const mover: 'white' | 'black' = i % 2 === 1 ? 'white' : 'black';
-      if (mover !== playerColor) continue;
+      if (!anySide && mover !== playerColor) continue;
       if (classifications[plies[i].ply]) {
         targetPly = plies[i].ply;
         break;

@@ -8,10 +8,13 @@ import {
   EyeOff,
   Lightbulb,
   MessageSquareText,
+  Play,
   Plus,
   Radio,
   RotateCcw,
   Sparkles,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {
   computeDests,
@@ -34,6 +37,14 @@ import {
   type ActiveWalkthrough,
   type WalkthroughStep,
 } from '../analysis/commentary';
+import {
+  isSoundEnabled,
+  playGameEndSound,
+  playGameStartSound,
+  playMoveSound,
+  preloadSounds,
+  setSoundEnabled as persistSoundEnabled,
+} from '../analysis/sounds';
 import { StockfishBot } from '../engine/bot';
 import { StockfishManager } from '../engine/stockfish';
 import type { MoveClassification, PlyRecord, PositionAnalysis } from '../types';
@@ -49,7 +60,16 @@ import { PlayerBar } from './PlayerBar';
 export function MobilePracticeView() {
   const [botElo, setBotElo] = useState(1200);
   const [playerColor, setPlayerColor] = useState<'white' | 'black'>('white');
+  const [botEnabled, setBotEnabled] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [soundEnabled, setSoundEnabledState] = useState(() => isSoundEnabled());
+  const toggleSound = useCallback(() => {
+    setSoundEnabledState((prev) => {
+      const next = !prev;
+      persistSoundEnabled(next);
+      return next;
+    });
+  }, []);
   const [plies, setPlies] = useState<PlyRecord[]>([
     { ply: 0, fen: START_FEN, uci: null, san: null },
   ]);
@@ -85,8 +105,22 @@ export function MobilePracticeView() {
   const followingLiveRef = useRef(true);
   const pendingBadgePlyRef = useRef<number | null>(null);
   const badgeTimerRef = useRef<number | null>(null);
+  const prevSoundViewRef = useRef<{
+    seq: number;
+    ply: number;
+    san: string | null;
+  }>({ seq: 1, ply: 0, san: null });
+  const prevWalkthroughStepRef = useRef<{
+    key: string;
+    stepIndex: number;
+    san: string | null;
+  } | null>(null);
 
   followingLiveRef.current = followingLive;
+
+  useEffect(() => {
+    preloadSounds();
+  }, []);
 
   useEffect(() => {
     const engine = new StockfishManager((nextAnalyses, nextAnalyzingPly) => {
@@ -136,13 +170,33 @@ export function MobilePracticeView() {
       setFollowingLive(true);
       setPlies([{ ply: 0, fen: START_FEN, uci: null, san: null }]);
       engineRef.current?.reset();
+      playGameStartSound();
     },
     [playerColor],
   );
 
+  const handleSelectSide = useCallback(
+    (nextColor: 'white' | 'black') => {
+      if (plies.length <= 1) {
+        startNewGame(nextColor);
+        return;
+      }
+      botRef.current?.cancelPending();
+      setBotThinking(false);
+      setPlayerColor(nextColor);
+    },
+    [plies.length, startNewGame],
+  );
+
+  const toggleBotEnabled = useCallback((enabled: boolean) => {
+    botRef.current?.cancelPending();
+    setBotThinking(false);
+    setBotEnabled(enabled);
+  }, []);
+
   // Bot move execution loop
   useEffect(() => {
-    if (gameResult || plies.length === 0) return;
+    if (!botEnabled || gameResult || plies.length === 0) return;
     const latest = plies[plies.length - 1];
     const turn: 'white' | 'black' = latest.fen.split(' ')[1] === 'b' ? 'black' : 'white';
     if (turn === playerColor) return;
@@ -184,6 +238,7 @@ export function MobilePracticeView() {
         }
         if (term) {
           setGameResult(term);
+          playGameEndSound();
         }
       } finally {
         if (!cancelled) setBotThinking(false);
@@ -196,7 +251,61 @@ export function MobilePracticeView() {
       botRef.current?.cancelPending();
       setBotThinking(false);
     };
-  }, [gameResult, plies, playerColor, botElo]);
+  }, [botEnabled, gameResult, plies, playerColor, botElo]);
+
+  const handlePlayBotMoveNow = useCallback(async () => {
+    if (gameResult || botThinking || plies.length === 0) return;
+    const latest = plies[plies.length - 1];
+    if (!latest || !botRef.current) return;
+
+    botRef.current.cancelPending();
+    const seqAtStart = gameSeqRef.current;
+    const plyAtStart = latest.ply;
+    const turn: 'white' | 'black' = latest.fen.split(' ')[1] === 'b' ? 'black' : 'white';
+
+    setWalkthrough(null);
+    setHintVisible(false);
+    setCoachHintVisible(false);
+    setViewPly(latest.ply);
+    setFollowingLive(true);
+    setBotThinking(true);
+
+    try {
+      const uci = await botRef.current.getMove(latest.fen, botElo);
+      if (gameSeqRef.current !== seqAtStart || !uci) return;
+
+      const chess = new Chess(latest.fen);
+      const move = chess.move({
+        from: uci.slice(0, 2),
+        to: uci.slice(2, 4),
+        promotion: uci.length > 4 ? uci[4] : undefined,
+      });
+      if (!move) return;
+
+      const nextPly = latest.ply + 1;
+      const nextRecord: PlyRecord = {
+        ply: nextPly,
+        fen: chess.fen(),
+        uci: `${move.from}${move.to}${move.promotion ?? ''}`,
+        san: move.san,
+      };
+      const term = evalTerminalState(chess, turn);
+      pendingBadgePlyRef.current = nextPly;
+
+      setPlies((prev) => {
+        if (prev.length === 0 || prev[prev.length - 1].ply !== plyAtStart) return prev;
+        return [...prev, nextRecord];
+      });
+      setViewPly(nextPly);
+      setFollowingLive(true);
+      if (term) {
+        setGameResult(term);
+        playGameEndSound();
+      }
+    } finally {
+      setBotThinking(false);
+    }
+  }, [gameResult, botThinking, plies, botElo]);
 
   const applyPlayerMove = useCallback(
     (from: string, to: string, promotion?: string) => {
@@ -204,7 +313,7 @@ export function MobilePracticeView() {
       const latest = plies[plies.length - 1];
       if (!latest) return;
       const turn: 'white' | 'black' = latest.fen.split(' ')[1] === 'b' ? 'black' : 'white';
-      if (turn !== playerColor) return;
+      if (botEnabled && turn !== playerColor) return;
 
       try {
         const chess = new Chess(latest.fen);
@@ -218,7 +327,7 @@ export function MobilePracticeView() {
           uci: `${move.from}${move.to}${move.promotion ?? ''}`,
           san: move.san,
         };
-        const term = evalTerminalState(chess, playerColor);
+        const term = evalTerminalState(chess, turn);
 
         pendingBadgePlyRef.current = nextPly;
         setHintVisible(false);
@@ -228,12 +337,15 @@ export function MobilePracticeView() {
         setPlies((prev) => [...prev, nextRecord]);
         setViewPly(nextPly);
         setFollowingLive(true);
-        if (term) setGameResult(term);
+        if (term) {
+          setGameResult(term);
+          playGameEndSound();
+        }
       } catch {
         // ignore illegal move
       }
     },
-    [gameResult, botThinking, plies, playerColor],
+    [gameResult, botThinking, plies, botEnabled, playerColor],
   );
 
   const handleBoardMove = useCallback(
@@ -263,14 +375,14 @@ export function MobilePracticeView() {
 
     const latest = plies[plies.length - 1];
     const turn: 'white' | 'black' = latest.fen.split(' ')[1] === 'b' ? 'black' : 'white';
-    const stepsBack = turn === playerColor && plies.length >= 3 ? 2 : 1;
+    const stepsBack = !botEnabled ? 1 : turn === playerColor && plies.length >= 3 ? 2 : 1;
     const nextPlies = plies.slice(0, plies.length - stepsBack);
 
     setPlies(nextPlies);
     setViewPly(nextPlies.length - 1);
     setFollowingLive(true);
     setGameResult(null);
-  }, [plies, playerColor]);
+  }, [plies, botEnabled, playerColor]);
 
   const classifications = useMemo(() => {
     const result: Record<number, MoveClassification> = {};
@@ -320,8 +432,68 @@ export function MobilePracticeView() {
   const liveTurn: 'white' | 'black' =
     (plies[latestPly]?.fen ?? START_FEN).split(' ')[1] === 'b' ? 'black' : 'white';
 
+  useEffect(() => {
+    if (walkthrough) return;
+    const seq = gameSeqRef.current;
+    const prev = prevSoundViewRef.current;
+    const currentSan = plies[viewPly]?.san ?? null;
+
+    if (prev.seq !== seq) {
+      prevSoundViewRef.current = { seq, ply: viewPly, san: currentSan };
+      return;
+    }
+    if (prev.ply === viewPly) {
+      if (prev.san !== currentSan) {
+        prevSoundViewRef.current = { seq, ply: viewPly, san: currentSan };
+      }
+      return;
+    }
+
+    const prevPly = prev.ply;
+    const prevSan = prev.san;
+    prevSoundViewRef.current = { seq, ply: viewPly, san: currentSan };
+
+    if (viewPly > prevPly) {
+      const mover: 'white' | 'black' = viewPly % 2 === 1 ? 'white' : 'black';
+      const isOpponent = botEnabled && mover !== playerColor;
+      playMoveSound({ san: currentSan, isOpponent });
+    } else {
+      playMoveSound({ san: prevSan ?? currentSan });
+    }
+  }, [viewPly, plies, walkthrough, botEnabled, playerColor]);
+
+  useEffect(() => {
+    if (!walkthrough) {
+      prevWalkthroughStepRef.current = null;
+      return;
+    }
+    const key = `${walkthrough.kind}-${walkthrough.targetPly}`;
+    const stepIndex = walkthrough.stepIndex;
+    const stepSan = walkthrough.steps[stepIndex]?.san ?? null;
+    const prev = prevWalkthroughStepRef.current;
+    prevWalkthroughStepRef.current = { key, stepIndex, san: stepSan };
+
+    if (!prev || prev.key !== key) {
+      if (stepIndex > 0) {
+        playMoveSound({ san: stepSan });
+      }
+      return;
+    }
+    if (prev.stepIndex !== stepIndex) {
+      if (stepIndex > prev.stepIndex) {
+        playMoveSound({ san: stepSan });
+      } else {
+        playMoveSound({ san: prev.san ?? stepSan });
+      }
+    }
+  }, [walkthrough]);
+
   const canMove =
-    !gameResult && !walkthrough && followingLive && liveTurn === playerColor && !botThinking;
+    !gameResult &&
+    !walkthrough &&
+    followingLive &&
+    (!botEnabled || liveTurn === playerColor) &&
+    !botThinking;
   const dests = useMemo(
     () => (canMove ? computeDests(currentFen) : undefined),
     [canMove, currentFen],
@@ -356,6 +528,7 @@ export function MobilePracticeView() {
       analyses,
       classifications,
       playerColor,
+      anySide: !botEnabled,
       viewPly,
       followingLive,
       previewTargetPly: walkthrough?.targetPly ?? null,
@@ -366,6 +539,7 @@ export function MobilePracticeView() {
     analyses,
     classifications,
     playerColor,
+    botEnabled,
     viewPly,
     followingLive,
     walkthrough?.targetPly,
@@ -404,12 +578,14 @@ export function MobilePracticeView() {
     [latestPly],
   );
 
-  const whitePlayer =
-    playerColor === 'white'
+  const whitePlayer = !botEnabled
+    ? { name: 'White (Manual)' }
+    : playerColor === 'white'
       ? { name: 'You' }
       : { name: 'Coach Bot', rating: botElo };
-  const blackPlayer =
-    playerColor === 'black'
+  const blackPlayer = !botEnabled
+    ? { name: 'Black (Manual)' }
+    : playerColor === 'black'
       ? { name: 'You' }
       : { name: 'Coach Bot', rating: botElo };
 
@@ -426,8 +602,14 @@ export function MobilePracticeView() {
           onClick={() => setSettingsOpen((v) => !v)}
         >
           <span>
-            Bot: <strong>{botElo} Elo</strong> •{' '}
-            <strong>{playerColor === 'white' ? 'White' : 'Black'}</strong>
+            {botEnabled ? (
+              <>
+                Bot: <strong>{botElo} Elo</strong>
+              </>
+            ) : (
+              <strong>Both Sides Lab</strong>
+            )}{' '}
+            • <strong>{playerColor === 'white' ? 'White' : 'Black'}</strong>
           </span>
           <span className="mobile-settings-toggle-right">
             <span>{settingsOpen ? 'Hide' : 'Settings'}</span>
@@ -438,6 +620,29 @@ export function MobilePracticeView() {
         {settingsOpen && (
           <div className="mobile-settings-body">
             <div className="practice-elo-row">
+              <span className="practice-elo-label">
+                Opponent:{' '}
+                <strong>{botEnabled ? 'AI On' : 'Both Sides'}</strong>
+              </span>
+              <div className="practice-side-toggle">
+                <button
+                  type="button"
+                  className={`side-chip ${botEnabled ? 'side-active' : ''}`}
+                  onClick={() => toggleBotEnabled(true)}
+                >
+                  AI On
+                </button>
+                <button
+                  type="button"
+                  className={`side-chip ${!botEnabled ? 'side-active' : ''}`}
+                  onClick={() => toggleBotEnabled(false)}
+                >
+                  Both Sides
+                </button>
+              </div>
+            </div>
+
+            <div className="practice-elo-row">
               <label htmlFor="mobile-bot-elo-slider" className="practice-elo-label">
                 Strength: <strong>{botElo} Elo</strong>
               </label>
@@ -445,14 +650,14 @@ export function MobilePracticeView() {
                 <button
                   type="button"
                   className={`side-chip ${playerColor === 'white' ? 'side-active' : ''}`}
-                  onClick={() => startNewGame('white')}
+                  onClick={() => handleSelectSide('white')}
                 >
                   White
                 </button>
                 <button
                   type="button"
                   className={`side-chip ${playerColor === 'black' ? 'side-active' : ''}`}
-                  onClick={() => startNewGame('black')}
+                  onClick={() => handleSelectSide('black')}
                 >
                   Black
                 </button>
@@ -504,6 +709,17 @@ export function MobilePracticeView() {
                 </button>
               </div>
             </div>
+
+            <div className="practice-elo-row">
+              <span className="practice-elo-label">Board Audio</span>
+              <button
+                type="button"
+                className={`side-chip ${soundEnabled ? 'side-active' : ''}`}
+                onClick={toggleSound}
+              >
+                {soundEnabled ? 'Sound On' : 'Muted'}
+              </button>
+            </div>
           </div>
         )}
       </section>
@@ -553,7 +769,9 @@ export function MobilePracticeView() {
             showBestMoveArrow={showBestMoveArrow && !walkthrough}
             badge={!walkthrough && commentaryEnabled ? boardBadge : null}
             enableBoardInput={true}
-            movableColor={canMove ? playerColor : undefined}
+            movableColor={
+              canMove ? (botEnabled ? playerColor : liveTurn) : undefined
+            }
             dests={dests}
             checkColor={boardDisplay.checkColor}
             hintMoveUci={walkthrough ? null : hintMoveUci}
@@ -630,14 +848,35 @@ export function MobilePracticeView() {
           </button>
         </div>
 
+        <div className="practice-action-row practice-action-row-4">
+          <button
+            type="button"
+            className={`btn btn-secondary btn-sm ${coachHintVisible ? 'btn-coach-hint-active' : ''}`}
+            disabled={Boolean(gameResult) || botThinking || !followingLive}
+            onClick={() => setCoachHintVisible((v) => !v)}
+          >
+            <Sparkles size={15} />
+            <span>{coachHintVisible ? 'Hide Coach Hint' : 'Coach Hint'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={Boolean(gameResult) || botThinking}
+            onClick={() => void handlePlayBotMoveNow()}
+          >
+            <Play size={15} />
+            <span>{botThinking ? 'AI Thinking...' : 'Play AI Move'}</span>
+          </button>
+        </div>
+
         <button
           type="button"
-          className={`btn btn-secondary btn-sm commentary-toggle-row ${coachHintVisible ? 'btn-coach-hint-active' : ''}`}
-          disabled={Boolean(gameResult) || botThinking || !followingLive}
-          onClick={() => setCoachHintVisible((v) => !v)}
+          className="btn btn-ghost btn-sm commentary-toggle-row"
+          onClick={toggleSound}
         >
-          <Sparkles size={15} />
-          <span>{coachHintVisible ? 'Hide Coach Hint' : 'Coach Hint (Nudge)'}</span>
+          {soundEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+          <span>{soundEnabled ? 'Sound On' : 'Sound Muted'}</span>
         </button>
 
         {coachHintVisible && (
