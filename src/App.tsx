@@ -44,6 +44,19 @@ import {
   type WalkthroughStep,
 } from './analysis/commentary';
 import {
+  buildAutoSaveName,
+  createPracticeSaveId,
+  deletePracticeSave,
+  getActivePracticeSaveId,
+  getLastAppMode,
+  loadSavedPracticeGames,
+  renamePracticeSave,
+  setActivePracticeSaveId as persistActivePracticeSaveId,
+  setLastAppMode,
+  upsertPracticeSave,
+  type SavedPracticeGame,
+} from './analysis/practiceSaves';
+import {
   isSoundEnabled,
   playGameEndSound,
   playGameStartSound,
@@ -60,6 +73,7 @@ import { EvalGraph } from './components/EvalGraph';
 import { GameAnalysisView } from './components/GameAnalysisView';
 import { MoveList } from './components/MoveList';
 import { PlayerBar } from './components/PlayerBar';
+import { SavedGamesPanel } from './components/SavedGamesPanel';
 import { StockfishBot } from './engine/bot';
 import { StockfishManager } from './engine/stockfish';
 import {
@@ -114,6 +128,12 @@ export function App() {
   const [playerColor, setPlayerColor] = useState<'white' | 'black'>('white');
   const [botEnabled, setBotEnabled] = useState(true);
   const [botThinking, setBotThinking] = useState(false);
+  const [savedPracticeGames, setSavedPracticeGames] = useState<SavedPracticeGame[]>(() =>
+    loadSavedPracticeGames(),
+  );
+  const [activePracticeSaveId, setActivePracticeSaveIdState] = useState<string | null>(() =>
+    getActivePracticeSaveId(),
+  );
   const [soundEnabled, setSoundEnabledState] = useState(() => isSoundEnabled());
   const toggleSound = useCallback(() => {
     setSoundEnabledState((prev) => {
@@ -172,6 +192,10 @@ export function App() {
   useEffect(() => {
     preloadSounds();
   }, []);
+
+  useEffect(() => {
+    setLastAppMode(mode);
+  }, [mode]);
 
   // Initialize single-threaded Stockfish WASM worker once
   useEffect(() => {
@@ -406,7 +430,7 @@ export function App() {
       }
 
       practiceSeqRef.current += 1;
-      const practiceId = `practice-${practiceSeqRef.current}`;
+      const practiceId = createPracticeSaveId();
       const effectiveElo = eloOverride ?? botElo;
 
       prevPlyCountRef.current = 1;
@@ -414,6 +438,8 @@ export function App() {
       lastSyncTimeRef.current = Date.now();
 
       setMode('practice');
+      setActivePracticeSaveIdState(practiceId);
+      persistActivePracticeSaveId(practiceId);
       setPlayerColor(color);
       setOrientation(color);
       setGameId(practiceId);
@@ -456,6 +482,222 @@ export function App() {
       playGameStartSound();
     },
     [botElo, botEnabled, playerColor],
+  );
+
+  const loadPracticeSave = useCallback((save: SavedPracticeGame) => {
+    streamRef.current?.stop();
+    streamRef.current = null;
+    localStopRef.current?.();
+    localStopRef.current = null;
+    lastLocalGameIdRef.current = null;
+    if (badgeTimerRef.current !== null) {
+      window.clearTimeout(badgeTimerRef.current);
+      badgeTimerRef.current = null;
+    }
+
+    if (!botRef.current) {
+      botRef.current = new StockfishBot();
+    } else {
+      botRef.current.cancelPending();
+    }
+
+    practiceSeqRef.current += 1;
+    const restoredPlies =
+      save.plies.length > 0
+        ? save.plies
+        : [{ ply: 0, fen: START_FEN, uci: null, san: null }];
+    const restoredColor: 'white' | 'black' =
+      save.playerColor === 'black' ? 'black' : 'white';
+    const restoredBotEnabled = save.botEnabled !== false;
+    const restoredElo = typeof save.botElo === 'number' ? save.botElo : 1200;
+
+    prevPlyCountRef.current = restoredPlies.length;
+    pendingBadgePlyRef.current = null;
+    lastSyncTimeRef.current = Date.now();
+
+    setMode('practice');
+    setActivePracticeSaveIdState(save.id);
+    persistActivePracticeSaveId(save.id);
+    setPlayerColor(restoredColor);
+    setOrientation(restoredColor);
+    setBotElo(restoredElo);
+    setBotEnabled(restoredBotEnabled);
+    setGameId(save.id);
+    setStreamState(save.status ? 'finished' : 'live');
+    setStatusMessage('');
+    setBotThinking(false);
+    setHintVisible(false);
+    setCoachHintVisible(false);
+    setWalkthrough(null);
+    setPendingPromo(null);
+    setBoardBadge(null);
+    setClockElapsedSec(0);
+    setAnalyses({});
+    setAnalyzingPly(null);
+
+    const lastIdx = Math.max(0, restoredPlies.length - 1);
+    setViewPly(lastIdx);
+    setFollowingLive(true);
+
+    const botPlayerInfo = { name: 'Coach Bot', rating: restoredElo };
+    const humanPlayerInfo = { name: 'You' };
+    setMeta(
+      restoredBotEnabled
+        ? {
+            id: save.id,
+            speed: 'practice',
+            rated: false,
+            white: restoredColor === 'white' ? humanPlayerInfo : botPlayerInfo,
+            black: restoredColor === 'black' ? humanPlayerInfo : botPlayerInfo,
+            status: save.status,
+            winner: save.winner,
+          }
+        : {
+            id: save.id,
+            speed: 'practice',
+            rated: false,
+            white: { name: 'White (Manual)' },
+            black: { name: 'Black (Manual)' },
+            status: save.status,
+            winner: save.winner,
+          },
+    );
+
+    setPlies(restoredPlies);
+    engineRef.current?.reset();
+  }, []);
+
+  const openPracticeMode = useCallback(() => {
+    if (mode === 'practice') return;
+    const target =
+      (activePracticeSaveId &&
+        savedPracticeGames.find((g) => g.id === activePracticeSaveId)) ||
+      savedPracticeGames[0];
+    if (target) {
+      loadPracticeSave(target);
+    } else {
+      startPracticeGame(playerColor);
+    }
+  }, [
+    mode,
+    activePracticeSaveId,
+    savedPracticeGames,
+    loadPracticeSave,
+    startPracticeGame,
+    playerColor,
+  ]);
+
+  // Auto-resume last active Practice game on reload/redeploy
+  useEffect(() => {
+    try {
+      const p = new URLSearchParams(window.location.search);
+      if (p.has('game') || p.get('tab') === 'analyze') return;
+    } catch {
+      // ignore URL errors
+    }
+    if (getLastAppMode() !== 'practice') return;
+    const saved = loadSavedPracticeGames();
+    if (saved.length === 0) return;
+    const activeId = getActivePracticeSaveId();
+    const target = (activeId && saved.find((g) => g.id === activeId)) || saved[0];
+    if (target) {
+      loadPracticeSave(target);
+    }
+  }, [loadPracticeSave]);
+
+  // Auto-save active Practice game whenever moves or options change
+  useEffect(() => {
+    if (mode !== 'practice' || !activePracticeSaveId || plies.length <= 1) return;
+    setSavedPracticeGames((prev) => {
+      const existing = prev.find((g) => g.id === activePracticeSaveId);
+      const latestFen = plies[plies.length - 1]?.fen ?? '';
+      const existingFen = existing?.plies[existing.plies.length - 1]?.fen ?? '';
+      const unchanged =
+        existing &&
+        existing.plies.length === plies.length &&
+        existingFen === latestFen &&
+        existing.playerColor === playerColor &&
+        existing.botElo === botElo &&
+        existing.botEnabled === botEnabled &&
+        existing.status?.name === meta?.status?.name &&
+        existing.winner === meta?.winner;
+
+      if (unchanged) return prev;
+
+      const now = new Date().toISOString();
+      const keepCustomName = existing && existing.isAutoName === false;
+      const name = keepCustomName
+        ? existing.name
+        : buildAutoSaveName({ plies, botEnabled, botElo, playerColor });
+
+      const nextSave: SavedPracticeGame = {
+        id: activePracticeSaveId,
+        name,
+        isAutoName: !keepCustomName,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        playerColor,
+        botElo,
+        botEnabled,
+        plies,
+        status: meta?.status,
+        winner: meta?.winner,
+      };
+      persistActivePracticeSaveId(activePracticeSaveId);
+      return upsertPracticeSave(prev, nextSave);
+    });
+  }, [
+    mode,
+    activePracticeSaveId,
+    plies,
+    playerColor,
+    botElo,
+    botEnabled,
+    meta?.status,
+    meta?.winner,
+  ]);
+
+  const handleSavePracticeCopy = useCallback(
+    (rawName: string) => {
+      if (mode !== 'practice' || plies.length <= 1) return;
+      const trimmed = rawName.trim();
+      const newId = createPracticeSaveId();
+      const now = new Date().toISOString();
+      const copy: SavedPracticeGame = {
+        id: newId,
+        name:
+          trimmed || buildAutoSaveName({ plies, botEnabled, botElo, playerColor }),
+        isAutoName: !trimmed,
+        createdAt: now,
+        updatedAt: now,
+        playerColor,
+        botElo,
+        botEnabled,
+        plies,
+        status: meta?.status,
+        winner: meta?.winner,
+      };
+      setSavedPracticeGames((prev) => upsertPracticeSave(prev, copy));
+      setActivePracticeSaveIdState(newId);
+      persistActivePracticeSaveId(newId);
+      setGameId(newId);
+    },
+    [mode, plies, botEnabled, botElo, playerColor, meta?.status, meta?.winner],
+  );
+
+  const handleRenamePracticeSave = useCallback((id: string, name: string) => {
+    setSavedPracticeGames((prev) => renamePracticeSave(prev, id, name));
+  }, []);
+
+  const handleDeletePracticeSave = useCallback(
+    (id: string) => {
+      setSavedPracticeGames((prev) => deletePracticeSave(prev, id));
+      if (id === activePracticeSaveId) {
+        setActivePracticeSaveIdState(null);
+        persistActivePracticeSaveId(null);
+      }
+    },
+    [activePracticeSaveId],
   );
 
   const toggleBotEnabled = useCallback(
@@ -676,6 +918,12 @@ export function App() {
         const term = evalTerminalState(chess, turn);
 
         pendingBadgePlyRef.current = nextPly;
+        if (!activePracticeSaveId) {
+          const freshId = createPracticeSaveId();
+          setActivePracticeSaveIdState(freshId);
+          persistActivePracticeSaveId(freshId);
+          setGameId(freshId);
+        }
         setHintVisible(false);
         setCoachHintVisible(false);
         setWalkthrough(null);
@@ -697,7 +945,7 @@ export function App() {
         // ignore illegal move
       }
     },
-    [mode, streamState, botThinking, plies, botEnabled, playerColor],
+    [mode, streamState, botThinking, plies, botEnabled, playerColor, activePracticeSaveId],
   );
 
   const handleBoardMove = useCallback(
@@ -1113,7 +1361,7 @@ export function App() {
           <button
             type="button"
             className={`btn btn-secondary ${mode === 'practice' ? 'btn-local-active' : ''}`}
-            onClick={() => startPracticeGame(playerColor)}
+            onClick={openPracticeMode}
             title="Practice against a configurable-Elo bot with hints and instant feedback"
           >
             <Bot size={16} />
@@ -1491,6 +1739,16 @@ export function App() {
                     <span>{botThinking ? 'AI Thinking...' : 'Play AI Move'}</span>
                   </button>
                 </div>
+
+                <SavedGamesPanel
+                  saves={savedPracticeGames}
+                  activeSaveId={activePracticeSaveId}
+                  canSaveCurrent={plies.length > 1}
+                  onLoadSave={loadPracticeSave}
+                  onSaveAsCopy={handleSavePracticeCopy}
+                  onRenameSave={handleRenamePracticeSave}
+                  onDeleteSave={handleDeletePracticeSave}
+                />
 
                 {coachHintVisible && (
                   <CoachHintBanner
