@@ -131,7 +131,105 @@ function normalizeMovesKey(pgn: string): string {
   }
 }
 
-function buildRecordedGame(body: SaveGameBody): RecordedGame | null {
+const UNICODE_FIGURINE_MAP: Record<string, string> = {
+  '♔': 'K',
+  '♚': 'K',
+  '♕': 'Q',
+  '♛': 'Q',
+  '♖': 'R',
+  '♜': 'R',
+  '♗': 'B',
+  '♝': 'B',
+  '♘': 'N',
+  '♞': 'N',
+  '♙': '',
+  '♟': '',
+};
+
+export function normalizeMoveToken(raw: string): string {
+  let s = raw
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+  for (const [sym, letter] of Object.entries(UNICODE_FIGURINE_MAP)) {
+    if (s.includes(sym)) {
+      s = s.split(sym).join(letter);
+    }
+  }
+  s = s.replace(/^\d+\.{1,3}/, '');
+  s = s.replace(/^0-0-0/, 'O-O-O').replace(/^0-0/, 'O-O');
+  return s;
+}
+
+function isNoiseToken(token: string): boolean {
+  if (!token) return true;
+  if (/^\d+\.{0,3}$/.test(token)) return true;
+  if (/^(1-0|0-1|1\/2-1\/2|\*|½-½)$/i.test(token)) return true;
+  // Pure clock / duration / evaluation tokens (e.g. 0:01.2, 9:58, 1.4s, +0.3, -1.2, #3)
+  if (/^\d+:\d+(?:\.\d+)?$/.test(token)) return true;
+  if (/^\d+(?:\.\d+)?(?:s|sec|ms|m|h)$/i.test(token)) return true;
+  if (/^[+-]\d+(?:\.\d+)?$/.test(token)) return true;
+  return false;
+}
+
+export function tryApplySanToken(
+  chess: Chess,
+  raw: string,
+): 'moved' | 'noise' | 'invalid' {
+  const normalized = normalizeMoveToken(raw);
+  if (isNoiseToken(normalized)) {
+    return 'noise';
+  }
+
+  const stripped = normalized.replace(/[!?]+$/, '');
+  for (const candidate of [normalized, stripped]) {
+    if (!candidate) continue;
+    try {
+      const moved = chess.move(candidate);
+      if (moved) return 'moved';
+    } catch {
+      // try longest-first legal SAN prefix match below
+    }
+  }
+
+  // Match legal SAN longest-first so glued timestamps like "e40:01.2" or "Nf39:58"
+  // recover the exact legal move without corrupting rank digits like "4" in "e4".
+  const legalMoves = chess.moves().sort((a, b) => b.length - a.length);
+  for (const san of legalMoves) {
+    const sanBase = san.replace(/[+#]$/, '');
+    for (const prefix of san === sanBase ? [san] : [san, sanBase]) {
+      if (!normalized.startsWith(prefix)) continue;
+      const rest = normalized.slice(prefix.length);
+      if (!rest || /^(?:[!?+#]+|\s*(?:\d|[:.()])|$)/.test(rest)) {
+        try {
+          const moved = chess.move(san);
+          if (moved) return 'moved';
+        } catch {
+          // continue checking remaining candidates
+        }
+      }
+    }
+  }
+
+  // Fallback for UCI tokens (e.g. e2e4, e7e8q)
+  const uciMatch = normalized.match(/^([a-h][1-8])([a-h][1-8])([qrbn])?/i);
+  if (uciMatch) {
+    try {
+      const moved = chess.move({
+        from: uciMatch[1].toLowerCase(),
+        to: uciMatch[2].toLowerCase(),
+        promotion: uciMatch[3]?.toLowerCase(),
+      });
+      if (moved) return 'moved';
+    } catch {
+      // ignore invalid UCI
+    }
+  }
+
+  return 'invalid';
+}
+
+export function buildRecordedGame(body: SaveGameBody): RecordedGame | null {
   const rawPgn = typeof body.pgn === 'string' ? body.pgn.trim() : '';
   const rawMoves = Array.isArray(body.moves)
     ? body.moves.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
@@ -151,15 +249,32 @@ function buildRecordedGame(body: SaveGameBody): RecordedGame | null {
     }
   }
 
-  if (!loadedFromPgn && rawMoves.length > 0) {
-    chess.reset();
-    for (const token of rawMoves) {
-      try {
-        const clean = token.trim().replace(/[!?]+$/, '');
-        const moved = chess.move(clean);
-        if (!moved) break;
-      } catch {
-        break;
+  if (!loadedFromPgn) {
+    const fallbackPgnTokens =
+      rawMoves.length === 0 && rawPgn
+        ? rawPgn
+            .replace(/^\[[^\]]*\]$/gm, ' ')
+            .replace(/\{[^}]*\}/g, ' ')
+            .split(/\s+/)
+            .filter(Boolean)
+        : rawMoves;
+
+    if (fallbackPgnTokens.length > 0) {
+      chess.reset();
+      let consecutiveInvalid = 0;
+      for (const token of fallbackPgnTokens) {
+        const status = tryApplySanToken(chess, token);
+        if (status === 'moved') {
+          consecutiveInvalid = 0;
+          continue;
+        }
+        if (status === 'noise') {
+          continue;
+        }
+        consecutiveInvalid += 1;
+        if (consecutiveInvalid >= 3 || (chess.history().length > 0 && consecutiveInvalid >= 2)) {
+          break;
+        }
       }
     }
   }
@@ -259,6 +374,113 @@ function upsertGame(candidate: RecordedGame): { game: RecordedGame; inserted: bo
   return { game: candidate, inserted: true };
 }
 
+function isPlaceholderPlayerName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return (
+    !lower ||
+    lower === 'you' ||
+    lower === 'opponent' ||
+    lower === 'white' ||
+    lower === 'black' ||
+    lower.startsWith('guest')
+  );
+}
+
+async function tryFetchOfficialChessComFallback(
+  body: SaveGameBody,
+): Promise<RecordedGame | null> {
+  if (body.source !== 'chess.com') return null;
+
+  const sourceUrl = typeof body.sourceUrl === 'string' ? body.sourceUrl : '';
+  const idMatch = sourceUrl.match(/\/game\/(?:live|daily)\/(\d+)/i);
+  const targetId = idMatch ? idMatch[1] : null;
+
+  const rawCandidates = [body.white, body.black]
+    .filter((v): v is string => typeof v === 'string')
+    .map((v) => v.trim())
+    .filter((v) => !isPlaceholderPlayerName(v) && /^[a-z0-9_-]{2,40}$/i.test(v));
+
+  if (rawCandidates.length === 0) return null;
+
+  const whiteLower = typeof body.white === 'string' ? body.white.trim().toLowerCase() : '';
+  const blackLower = typeof body.black === 'string' ? body.black.trim().toLowerCase() : '';
+  const headers = { 'User-Agent': 'ChessComms/1.0' };
+
+  for (const user of rawCandidates) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const archivesRes = await fetch(
+        `https://api.chess.com/pub/player/${encodeURIComponent(user.toLowerCase())}/games/archives`,
+        { headers, signal: controller.signal },
+      );
+      if (!archivesRes.ok) continue;
+      const archivesJson = (await archivesRes.json()) as { archives?: string[] };
+      const archives = Array.isArray(archivesJson.archives) ? archivesJson.archives : [];
+      if (archives.length === 0) continue;
+
+      const latestRes = await fetch(archives[archives.length - 1], {
+        headers,
+        signal: controller.signal,
+      });
+      if (!latestRes.ok) continue;
+      const latestJson = (await latestRes.json()) as {
+        games?: Array<{
+          url?: string;
+          pgn?: string;
+          time_control?: string;
+          end_time?: number;
+          white?: { username?: string; rating?: number };
+          black?: { username?: string; rating?: number };
+        }>;
+      };
+      const list = Array.isArray(latestJson.games) ? latestJson.games : [];
+
+      let found = targetId
+        ? list.find(
+            (g) =>
+              typeof g.url === 'string' && g.url.endsWith(`/${targetId}`) && Boolean(g.pgn),
+          )
+        : undefined;
+
+      // Also support /play/online (no numeric game ID in URL) by matching recent end_time & players
+      if (!found && list.length > 0) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        const reversed = [...list].reverse();
+        found = reversed.find((g) => {
+          if (!g.pgn || !g.end_time || nowSec - g.end_time > 900) return false;
+          const gw = (g.white?.username ?? '').toLowerCase();
+          const gb = (g.black?.username ?? '').toLowerCase();
+          if (whiteLower && !isPlaceholderPlayerName(whiteLower) && blackLower && !isPlaceholderPlayerName(blackLower)) {
+            return gw === whiteLower && gb === blackLower;
+          }
+          return true;
+        });
+      }
+
+      if (found?.pgn) {
+        const rebuilt = buildRecordedGame({
+          ...body,
+          pgn: found.pgn,
+          white: found.white?.username ?? body.white,
+          black: found.black?.username ?? body.black,
+          whiteRating: found.white?.rating ?? body.whiteRating,
+          blackRating: found.black?.rating ?? body.blackRating,
+          timeControl: found.time_control ?? body.timeControl,
+          sourceUrl: found.url ?? body.sourceUrl,
+        });
+        if (rebuilt) return rebuilt;
+      }
+    } catch {
+      // ignore archive lookup failures and continue to next candidate
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return null;
+}
+
 export function gamesStorePlugin(): Plugin {
   const attachServer = (server: ViteDevServer | PreviewServer): void => {
     server.middlewares.use('/api/games', async (req, res, next) => {
@@ -354,8 +576,26 @@ export function gamesStorePlugin(): Plugin {
 
         if (req.method === 'POST' && (pathOnly === '/' || pathOnly === '')) {
           const body = (await readJsonBody(req)) as SaveGameBody;
-          const candidate = buildRecordedGame(body);
+          let candidate = buildRecordedGame(body);
+          if (!candidate || candidate.moveCount < 1) {
+            const officialCandidate = await tryFetchOfficialChessComFallback(body);
+            if (officialCandidate) {
+              candidate = officialCandidate;
+            }
+          }
           if (!candidate) {
+            const rawMovesSample = Array.isArray(body.moves)
+              ? body.moves.slice(0, 8)
+              : [];
+            console.warn('[games-store] Rejected game save:', {
+              source: body.source,
+              sourceUrl: body.sourceUrl,
+              white: body.white,
+              black: body.black,
+              pgnLen: typeof body.pgn === 'string' ? body.pgn.length : 0,
+              movesCount: Array.isArray(body.moves) ? body.moves.length : 0,
+              movesSample: rawMovesSample,
+            });
             sendJson(res, 400, { error: 'Valid PGN or move list is required' });
             return;
           }

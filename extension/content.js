@@ -56,14 +56,48 @@
     };
   }
 
+  const UNICODE_FIGURINES = {
+    '♔': 'K',
+    '♚': 'K',
+    '♕': 'Q',
+    '♛': 'Q',
+    '♖': 'R',
+    '♜': 'R',
+    '♗': 'B',
+    '♝': 'B',
+    '♘': 'N',
+    '♞': 'N',
+    '♙': '',
+    '♟': '',
+  };
+
   function extractSanFromNode(node) {
-    const clone = node.cloneNode(true);
+    const moveTarget =
+      node.querySelector?.('.node-highlight-content, .move-text-component') || node;
+    const clone = moveTarget.cloneNode(true);
+    clone
+      .querySelectorAll(
+        '.move-time, .clock, .node-time, .time-text, .move-feedback-icon, time, [data-test-element*="time"], [class*="clock"], [class*="time"]',
+      )
+      .forEach((el) => el.remove());
     clone.querySelectorAll('[data-figurine]').forEach((fig) => {
       const piece = fig.getAttribute('data-figurine') || '';
       fig.replaceWith(document.createTextNode(piece));
     });
-    const raw = (clone.textContent || '').replace(/\s+/g, '').trim();
-    const cleaned = raw.replace(/^\d+\.{1,3}/, '').replace(/[!?]+$/, '');
+    let raw = (clone.textContent || '')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\s+/g, '')
+      .trim();
+    for (const [sym, letter] of Object.entries(UNICODE_FIGURINES)) {
+      if (raw.includes(sym)) {
+        raw = raw.split(sym).join(letter);
+      }
+    }
+    const cleaned = raw
+      .replace(/^\d+\.{1,3}/, '')
+      .replace(/^0-0-0/, 'O-O-O')
+      .replace(/^0-0/, 'O-O')
+      .replace(/[!?]+$/, '');
     if (
       !cleaned ||
       cleaned === '1-0' ||
@@ -73,7 +107,10 @@
     ) {
       return null;
     }
-    return cleaned;
+    const sanMatch = cleaned.match(
+      /^(O-O-O|O-O|[KQRBN][a-h1-8]{0,2}x?[a-h][1-8](?:=[QRBN])?[+#]?|[a-h](?:x[a-h])?[1-8](?:=[QRBN])?[+#]?)/,
+    );
+    return sanMatch ? sanMatch[1] : null;
   }
 
   function extractMoves() {
@@ -81,8 +118,9 @@
       'wc-simple-move-list, wc-move-list, .move-list, [data-cy="move-list"]',
     );
     if (!listRoot) return [];
+    const searchRoot = listRoot.shadowRoot || listRoot;
 
-    const plyNodes = Array.from(listRoot.querySelectorAll('[data-ply]'));
+    const plyNodes = Array.from(searchRoot.querySelectorAll('[data-ply]'));
     if (plyNodes.length > 0) {
       const byPly = new Map();
       for (const node of plyNodes) {
@@ -92,13 +130,15 @@
           byPly.set(ply, san);
         }
       }
-      return Array.from(byPly.entries())
-        .sort((a, b) => a[0] - b[0])
-        .map(([, san]) => san);
+      if (byPly.size > 0) {
+        return Array.from(byPly.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([, san]) => san);
+      }
     }
 
     const fallbackNodes = Array.from(
-      listRoot.querySelectorAll('.node, .main-line-ply, .move-text-component'),
+      searchRoot.querySelectorAll('.main-line-ply, .node, [data-node], .move-text-component'),
     );
     const moves = [];
     for (const node of fallbackNodes) {

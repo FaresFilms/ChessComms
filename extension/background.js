@@ -8,17 +8,30 @@ async function getServerUrl() {
   return url;
 }
 
-async function tryFetchOfficialChessComPgn(sourceUrl, candidateUsernames) {
-  if (!sourceUrl || !/chess\.com\/game\/(live|daily)\/\d+/i.test(sourceUrl)) {
+function isPlaceholderName(name) {
+  const lower = (name || '').trim().toLowerCase();
+  return (
+    !lower ||
+    lower === 'you' ||
+    lower === 'opponent' ||
+    lower === 'white' ||
+    lower === 'black' ||
+    lower.startsWith('guest')
+  );
+}
+
+async function tryFetchOfficialChessComPgn(sourceUrl, candidateUsernames, whiteName, blackName) {
+  if (!sourceUrl || !/chess\.com\/(?:game\/(?:live|daily)\/\d+|play\/online)/i.test(sourceUrl)) {
     return null;
   }
   const gameIdMatch = sourceUrl.match(/\/game\/(?:live|daily)\/(\d+)/i);
   const targetId = gameIdMatch ? gameIdMatch[1] : null;
-  if (!targetId) return null;
+  const whiteLower = (whiteName || '').trim().toLowerCase();
+  const blackLower = (blackName || '').trim().toLowerCase();
 
   for (const rawUser of candidateUsernames) {
     const user = (rawUser || '').trim().toLowerCase();
-    if (!user || !/^[a-z0-9_-]{2,40}$/i.test(user)) continue;
+    if (!user || isPlaceholderName(user) || !/^[a-z0-9_-]{2,40}$/i.test(user)) continue;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
     try {
@@ -35,9 +48,24 @@ async function tryFetchOfficialChessComPgn(sourceUrl, candidateUsernames) {
       if (!latestRes.ok) continue;
       const latestJson = await latestRes.json();
       const list = Array.isArray(latestJson.games) ? latestJson.games : [];
-      const found = list.find(
-        (g) => typeof g.url === 'string' && g.url.endsWith(`/${targetId}`) && g.pgn,
-      );
+
+      let found = targetId
+        ? list.find((g) => typeof g.url === 'string' && g.url.endsWith(`/${targetId}`) && g.pgn)
+        : null;
+
+      if (!found && list.length > 0) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        found = [...list].reverse().find((g) => {
+          if (!g.pgn || !g.end_time || nowSec - g.end_time > 900) return false;
+          const gw = (g.white?.username || '').toLowerCase();
+          const gb = (g.black?.username || '').toLowerCase();
+          if (!isPlaceholderName(whiteLower) && !isPlaceholderName(blackLower)) {
+            return gw === whiteLower && gb === blackLower;
+          }
+          return true;
+        });
+      }
+
       if (found) {
         return {
           pgn: found.pgn,
@@ -46,6 +74,7 @@ async function tryFetchOfficialChessComPgn(sourceUrl, candidateUsernames) {
           whiteRating: found.white?.rating,
           blackRating: found.black?.rating,
           timeControl: found.time_control,
+          url: found.url,
         };
       }
     } catch {
@@ -60,7 +89,12 @@ async function tryFetchOfficialChessComPgn(sourceUrl, candidateUsernames) {
 async function recordGameToServer(payload) {
   const serverUrl = await getServerUrl();
   const candidates = [payload.white, payload.black].filter(Boolean);
-  const official = await tryFetchOfficialChessComPgn(payload.sourceUrl, candidates);
+  const official = await tryFetchOfficialChessComPgn(
+    payload.sourceUrl,
+    candidates,
+    payload.white,
+    payload.black,
+  );
 
   const body = {
     pgn: official?.pgn || payload.pgn || undefined,
@@ -73,7 +107,7 @@ async function recordGameToServer(payload) {
     timeControl: official?.timeControl || payload.timeControl,
     playedAs: payload.playedAs === 'black' ? 'black' : 'white',
     source: 'chess.com',
-    sourceUrl: payload.sourceUrl,
+    sourceUrl: official?.url || payload.sourceUrl,
     playedAt: payload.playedAt || new Date().toISOString(),
   };
 
