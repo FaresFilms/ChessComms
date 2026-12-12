@@ -22,18 +22,31 @@ export interface AiCommentaryResult {
 }
 
 export interface GameReviewKeyMoment {
+  ply?: number;
   moveNumber: number;
   mover: 'white' | 'black';
   san: string;
   rating: string;
   evalBefore: string;
   evalAfter: string;
+  beforeFen?: string;
+  playedUci?: string;
   betterLineSan?: string | null;
   refutationLineSan?: string | null;
 }
 
+export interface SpecificGameLesson {
+  title: string;
+  moveNumber: number | null;
+  ply: number | null;
+  whatHappened: string;
+  specificRule: string;
+}
+
 export interface AiGameReviewResult {
   summary: string;
+  mainLesson: SpecificGameLesson | null;
+  secondaryLessons: SpecificGameLesson[];
   turningPoints: string[];
   lessonsApplied: Array<{
     id: string;
@@ -42,6 +55,11 @@ export interface AiGameReviewResult {
     sourceUrl: string;
     takeaway: string;
   }>;
+}
+
+export interface CoachChatTurn {
+  role: 'user' | 'assistant';
+  content: string;
 }
 
 const aiCache = new Map<string, AiCommentaryResult>();
@@ -131,23 +149,29 @@ export function getStoredAiModel(): AiCoachModel {
   }
 }
 
-export function getCommentaryCacheKey(c: MoveCommentary, model: AiCoachModel): string {
-  return `${model}|${c.beforeFen}|${c.playedUci}|${c.rating}|${c.betterLineSan ?? ''}|${c.refutationLineSan ?? ''}`;
+export function getCommentaryCacheKey(
+  c: MoveCommentary,
+  model: AiCoachModel,
+  lookaheadMoves?: number | null,
+): string {
+  return `${model}|h${lookaheadMoves ?? 'full'}|${c.beforeFen}|${c.playedUci}|${c.rating}|${c.betterLineSan ?? ''}|${c.refutationLineSan ?? ''}`;
 }
 
 export function getCachedAiCommentary(
   c: MoveCommentary,
   model: AiCoachModel,
+  lookaheadMoves?: number | null,
 ): AiCommentaryResult | null {
-  return aiCache.get(getCommentaryCacheKey(c, model)) ?? null;
+  return aiCache.get(getCommentaryCacheKey(c, model, lookaheadMoves)) ?? null;
 }
 
 export async function fetchAiCommentary(
   c: MoveCommentary,
   model: AiCoachModel,
   signal?: AbortSignal,
+  lookaheadMoves?: number | null,
 ): Promise<AiCommentaryResult | null> {
-  const key = getCommentaryCacheKey(c, model);
+  const key = getCommentaryCacheKey(c, model, lookaheadMoves);
   const cached = aiCache.get(key);
   if (cached) return cached;
 
@@ -172,6 +196,7 @@ export async function fetchAiCommentary(
             afterFen: c.afterFen,
             betterLineSan: c.betterLineSan,
             refutationLineSan: c.refutationLineSan,
+            lookaheadMoves: lookaheadMoves ?? null,
           }),
         });
         if (!res.ok) return null;
@@ -221,9 +246,11 @@ export async function fetchAiGameReview(params: {
   playedAs: 'white' | 'black';
   whiteAccuracy: number | null;
   blackAccuracy: number | null;
+  estimatedElo?: number | null;
+  lookaheadMoves?: number | null;
   keyMoments: GameReviewKeyMoment[];
 }): Promise<AiGameReviewResult | null> {
-  const key = `${params.model}|${params.gameId}|${params.keyMoments.length}`;
+  const key = `v2|${params.model}|h${params.lookaheadMoves ?? 'full'}|${params.gameId}|${params.keyMoments.length}`;
   const cached = reviewCache.get(key);
   if (cached) return cached;
 
@@ -238,11 +265,47 @@ export async function fetchAiGameReview(params: {
     if (typeof data.summary !== 'string' || !data.summary.trim()) return null;
     const parsed: AiGameReviewResult = {
       summary: data.summary.trim(),
+      mainLesson: data.mainLesson ?? null,
+      secondaryLessons: Array.isArray(data.secondaryLessons) ? data.secondaryLessons : [],
       turningPoints: Array.isArray(data.turningPoints) ? data.turningPoints : [],
       lessonsApplied: Array.isArray(data.lessonsApplied) ? data.lessonsApplied : [],
     };
     reviewCache.set(key, parsed);
     return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function askCoachChat(params: {
+  model: AiCoachModel;
+  fen: string;
+  ply: number;
+  moveNumber: number;
+  lastMoveSan: string | null;
+  sideToMove: 'white' | 'black';
+  playedAs: 'white' | 'black';
+  evalText: string;
+  bestMoveSan: string | null;
+  bestLineSan: string | null;
+  recentMovesSan: string;
+  lookaheadMoves?: number | null;
+  question: string;
+  history: CoachChatTurn[];
+  signal?: AbortSignal;
+}): Promise<string | null> {
+  const { signal, ...payload } = params;
+  try {
+    const res = await fetch('/api/coach-chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { answer?: unknown };
+    if (typeof data.answer !== 'string' || !data.answer.trim()) return null;
+    return data.answer.trim();
   } catch {
     return null;
   }

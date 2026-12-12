@@ -27,6 +27,7 @@ import type {
 interface CommentaryCardProps {
   commentary: MoveCommentary;
   aiModel: AiCoachModel;
+  lookaheadMoves?: number | null;
   walkthrough: ActiveWalkthrough | null;
   onStartWalkthrough: (
     kind: 'better' | 'punishment',
@@ -39,13 +40,14 @@ interface CommentaryCardProps {
 export function CommentaryCard({
   commentary,
   aiModel,
+  lookaheadMoves = null,
   walkthrough,
   onStartWalkthrough,
   onStepWalkthrough,
   onExitWalkthrough,
 }: CommentaryCardProps) {
   const meta = RATING_META[commentary.rating];
-  const cacheKey = getCommentaryCacheKey(commentary, aiModel);
+  const cacheKey = getCommentaryCacheKey(commentary, aiModel, lookaheadMoves);
   const latestCommentaryRef = useRef(commentary);
   latestCommentaryRef.current = commentary;
 
@@ -55,13 +57,13 @@ export function CommentaryCard({
     result: AiCommentaryResult | null;
     loading: boolean;
   }>(() => {
-    const cached = getCachedAiCommentary(commentary, aiModel);
+    const cached = getCachedAiCommentary(commentary, aiModel, lookaheadMoves);
     return { key: cacheKey, result: cached, loading: !cached };
   });
 
   useEffect(() => {
     const current = latestCommentaryRef.current;
-    const cached = getCachedAiCommentary(current, aiModel);
+    const cached = getCachedAiCommentary(current, aiModel, lookaheadMoves);
     if (cached) {
       setAiState({ key: cacheKey, result: cached, loading: false });
       return;
@@ -70,7 +72,12 @@ export function CommentaryCard({
     const controller = new AbortController();
     setAiState({ key: cacheKey, result: null, loading: true });
 
-    void fetchAiCommentary(current, aiModel, controller.signal).then((res) => {
+    void fetchAiCommentary(
+      current,
+      aiModel,
+      controller.signal,
+      lookaheadMoves,
+    ).then((res) => {
       if (controller.signal.aborted) return;
       setAiState({ key: cacheKey, result: res, loading: false });
     });
@@ -78,7 +85,7 @@ export function CommentaryCard({
     return () => {
       controller.abort();
     };
-  }, [cacheKey, aiModel, retryCount]);
+  }, [cacheKey, aiModel, lookaheadMoves, retryCount]);
 
   const activeAi = aiState.key === cacheKey ? aiState.result : null;
   const aiLoading = aiState.key === cacheKey ? aiState.loading : true;

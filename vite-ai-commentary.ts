@@ -21,6 +21,7 @@ interface CommentaryRequestBody {
   afterFen?: string;
   betterLineSan?: string | null;
   refutationLineSan?: string | null;
+  lookaheadMoves?: number | null;
 }
 
 interface HintRequestBody {
@@ -45,14 +46,25 @@ interface AiCommentaryPayload {
 }
 
 interface GameReviewKeyMoment {
+  ply?: number;
   moveNumber: number;
   mover: 'white' | 'black';
   san: string;
   rating: string;
   evalBefore: string;
   evalAfter: string;
+  beforeFen?: string;
+  playedUci?: string;
   betterLineSan?: string | null;
   refutationLineSan?: string | null;
+}
+
+interface SpecificGameLesson {
+  title: string;
+  moveNumber: number | null;
+  ply: number | null;
+  whatHappened: string;
+  specificRule: string;
 }
 
 interface GameReviewRequestBody {
@@ -64,11 +76,15 @@ interface GameReviewRequestBody {
   playedAs?: string;
   whiteAccuracy?: number | null;
   blackAccuracy?: number | null;
+  estimatedElo?: number | null;
+  lookaheadMoves?: number | null;
   keyMoments?: GameReviewKeyMoment[];
 }
 
 interface GameReviewPayload {
   summary: string;
+  mainLesson: SpecificGameLesson | null;
+  secondaryLessons: SpecificGameLesson[];
   turningPoints: string[];
   lessonsApplied: Array<{
     id: string;
@@ -77,6 +93,28 @@ interface GameReviewPayload {
     sourceUrl: string;
     takeaway: string;
   }>;
+}
+
+interface CoachChatTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+interface CoachChatRequestBody {
+  model?: string;
+  fen?: string;
+  ply?: number;
+  moveNumber?: number;
+  lastMoveSan?: string | null;
+  sideToMove?: string;
+  playedAs?: string;
+  evalText?: string;
+  bestMoveSan?: string | null;
+  bestLineSan?: string | null;
+  recentMovesSan?: string;
+  lookaheadMoves?: number | null;
+  question?: string;
+  history?: CoachChatTurn[];
 }
 
 interface AiHintPayload {
@@ -158,6 +196,70 @@ function describeSquareList(chess: Chess, squares: Square[]): string {
     .join(', ');
 }
 
+function detectRoyalAlignments(chess: Chess): string[] {
+  const board = chess.board();
+  const notes: string[] = [];
+  const dirs: Array<[number, number, string]> = [
+    [0, 1, 'rank'],
+    [0, -1, 'rank'],
+    [1, 0, 'file'],
+    [-1, 0, 'file'],
+    [1, 1, 'diagonal'],
+    [1, -1, 'diagonal'],
+    [-1, 1, 'diagonal'],
+    [-1, -1, 'diagonal'],
+  ];
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const anchor = board[r][c];
+      if (!anchor || anchor.type !== 'k') continue;
+      const ownerLabel = anchor.color === 'w' ? 'White' : 'Black';
+
+      for (const [dr, dc, axis] of dirs) {
+        let nr = r + dr;
+        let nc = c + dc;
+        let firstFriendly: { type: string; square: Square } | null = null;
+
+        while (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
+          const cell = board[nr][nc];
+          if (cell) {
+            if (!firstFriendly) {
+              if (cell.color === anchor.color && cell.type !== 'p') {
+                firstFriendly = { type: cell.type, square: cell.square };
+              } else {
+                break;
+              }
+            } else {
+              const canSlide =
+                cell.color !== anchor.color &&
+                (cell.type === 'q' ||
+                  (axis !== 'diagonal' && cell.type === 'r') ||
+                  (axis === 'diagonal' && cell.type === 'b'));
+              if (canSlide) {
+                const enemyLabel = cell.color === 'w' ? 'White' : 'Black';
+                notes.push(
+                  `${ownerLabel} ${PIECE_NAMES[firstFriendly.type]}@${firstFriendly.square} is PINNED to ${ownerLabel} king@${anchor.square} along the ${axis} by ${enemyLabel} ${PIECE_NAMES[cell.type]}@${cell.square}`,
+                );
+              }
+              break;
+            }
+          }
+          nr += dr;
+          nc += dc;
+        }
+
+        if (firstFriendly && firstFriendly.type === 'q') {
+          notes.push(
+            `${ownerLabel} queen@${firstFriendly.square} and king@${anchor.square} stand on the same ${axis} (vulnerable to a pin if an enemy slider enters that ${axis})`,
+          );
+        }
+      }
+    }
+  }
+  return Array.from(new Set(notes));
+}
+
 function describeBoardPieces(fen: string): string {
   try {
     const chess = new Chess(fen);
@@ -186,6 +288,8 @@ function describeBoardPieces(fen: string): string {
       }
     }
 
+    const alignments = detectRoyalAlignments(chess);
+
     const lines = [
       `White pieces: ${formatPieceList(chess, 'w')}`,
       `Black pieces: ${formatPieceList(chess, 'b')}`,
@@ -193,6 +297,9 @@ function describeBoardPieces(fen: string): string {
     ];
     if (exposed.length > 0) {
       lines.push(`Attacked non-pawn pieces: ${exposed.join(' | ')}`);
+    }
+    if (alignments.length > 0) {
+      lines.push(`Pins & king/queen lineups: ${alignments.join(' | ')}`);
     }
     if (chess.inCheck()) {
       lines.push(`${chess.turn() === 'w' ? 'White' : 'Black'} king is IN CHECK.`);
@@ -470,7 +577,7 @@ function readJsonBody<T>(req: IncomingMessage): Promise<T> {
     let size = 0;
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
-      if (size > 32 * 1024) {
+      if (size > 128 * 1024) {
         reject(new Error('Body too large'));
         return;
       }
@@ -628,14 +735,41 @@ Strict accuracy & grounding rules (CRITICAL):
 8. Respond ONLY with a valid JSON object matching this exact format:
 {"why": "2-3 sentence grounded explanation with an 'as opposed to...' comparison.", "betterMove": "1-2 sentence grounded explanation of the better line, or null if rating is best.", "lessonId": "exact-lesson-id or null"}`;
 
-const GAME_REVIEW_SYSTEM_PROMPT = `You are a practical chess coach reviewing a completed game analyzed by Stockfish.
-Strict rules:
-1. Stay 100% grounded in the provided game header, accuracy stats, key turning points, and Stockfish lines. NEVER invent moves or results that contradict the data.
-2. Write "summary": 2-4 crisp, encouraging, honest sentences summarizing how the game went for the player (opening, middlegame/endgame swing, biggest takeaway).
-3. Write "turningPoints": 2-4 concise bullet strings explaining the biggest moments (mistakes, missed tactics, or great moves) with concrete "as opposed to..." insight.
-4. Write "lessonsApplied": pick 1-3 lessons from the provided Core Chess Coach Lessons list that genuinely apply to this game, returning each with its exact "id" and a 1-sentence "takeaway" tailored to this game.
-5. Respond ONLY with valid JSON:
-{"summary": "...", "turningPoints": ["...", "..."], "lessonsApplied": [{"id": "exact-lesson-id", "takeaway": "..."}]}`;
+const GAME_REVIEW_SYSTEM_PROMPT = `You are a practical, concrete beginner-friendly chess coach reviewing a completed game analyzed by Stockfish.
+Strict rules (CRITICAL):
+1. Stay 100% grounded in the provided game header, verified board facts, key turning points, and Stockfish lines. NEVER invent moves, pieces, or squares that contradict the data.
+2. Focus on generating ONE Main Big Lesson ("mainLesson") and TWO Secondary Lessons ("secondaryLessons") that the player should learn from this exact game.
+3. NEVER write vague, generic advice like "in general, try to avoid being trapped", "be more careful", "look closer at threats", or "improve your position". Vague advice is useless to a beginner!
+4. EVERY lesson (both mainLesson and the 2 secondaryLessons) MUST explain a concrete, mechanical chess pattern tied to a specific move from this game:
+   - "title": Specific mechanical title (e.g., "Pinning a Queen Lined Up With the King", "Counting Attackers vs Defenders Before Capturing", "Never Leave a Knight Undefended Before Advancing Pawns").
+   - "moveNumber": Exact integer move number from this game where this lesson applies (and "ply" integer if known, otherwise null).
+   - "whatHappened": 1-2 concrete sentences naming the exact move, pieces, and squares from this game where this happened (or was missed).
+   - "specificRule": 2-3 crystal-clear beginner sentences explaining HOW the chess mechanic works step-by-step and how to spot it next time (for example: "Whenever an enemy queen and king stand on the same open file or diagonal with no pieces between them, putting a rook or bishop on that line pins the queen. Because moving the queen would expose the king to check—which is illegal—the queen is frozen and cannot run away."). It is completely fine if fundamental lessons (pins, forks, hanging pieces, checks) repeat across games!
+5. Write "summary": 2-3 crisp, encouraging sentences summarizing how the game went and acknowledging their estimated Game Elo performance if provided.
+6. Write "turningPoints": 2-4 concise bullet strings highlighting key swings with concrete "as opposed to..." comparisons.
+7. Write "lessonsApplied": optionally pick 1-2 matching Core Chess Coach Lessons by exact "id" with a 1-sentence "takeaway" if relevant (or [] if none).
+8. Respond ONLY with valid JSON matching this exact structure:
+{
+  "summary": "...",
+  "mainLesson": {"title": "...", "moveNumber": 12, "ply": 23, "whatHappened": "...", "specificRule": "..."},
+  "secondaryLessons": [
+    {"title": "...", "moveNumber": 8, "ply": 15, "whatHappened": "...", "specificRule": "..."},
+    {"title": "...", "moveNumber": 19, "ply": 37, "whatHappened": "...", "specificRule": "..."}
+  ],
+  "turningPoints": ["...", "..."],
+  "lessonsApplied": [{"id": "exact-lesson-id", "takeaway": "..."}]
+}`;
+
+const COACH_CHAT_SYSTEM_PROMPT = `You are a patient, concrete, beginner-friendly personal chess tutor answering the player's question about the EXACT board position they are currently viewing.
+Strict grounding & teaching rules:
+1. Treat the VERIFIED BOARD FACT SHEET as absolute truth. NEVER mention any piece on a square where it does not exist in the Fact Sheet.
+2. Answer the player's specific question directly and practically in plain, easy-to-follow English (no grandmaster jargon without explaining what it means mechanically).
+3. If the player asks "What do I do here?", "How do I get out of this position?", or "What do I do when nothing is happening / how do I build up?":
+   - Give 1-2 concrete, doable steps grounded in the current board (e.g., which specific piece is passive or endangered, which safe square improves it, whether the king needs to castle, or how to prepare a pawn break), referencing Stockfish's short continuation so they have an actionable plan within 1-2 moves.
+   - Explain WHY each step works mechanically (what it defends, attacks, unblocks, or prevents).
+4. Keep your answer focused and readable (2-5 short paragraphs or bullet points, ~60-170 words).
+5. Respond ONLY with a valid JSON object matching this exact format:
+{"answer": "Your grounded, concrete coaching response."}`;
 
 const HINT_SYSTEM_PROMPT = `You are a Socratic chess coach giving the player a subtle nudge BEFORE they move.
 Strict rules:
@@ -684,7 +818,12 @@ export function aiCommentaryPlugin(): Plugin {
         const refutationLineSan =
           typeof body.refutationLineSan === 'string' ? body.refutationLineSan.trim() : null;
 
-        const cacheKey = `v5|${model}|${beforeFen}|${playedUci}|${rating}|${betterLineSan ?? ''}|${refutationLineSan ?? ''}`;
+        const lookaheadMoves =
+          typeof body.lookaheadMoves === 'number' && Number.isFinite(body.lookaheadMoves)
+            ? Math.max(1, Math.min(9, Math.round(body.lookaheadMoves)))
+            : null;
+
+        const cacheKey = `v6|${model}|h${lookaheadMoves ?? 'full'}|${beforeFen}|${playedUci}|${rating}|${betterLineSan ?? ''}|${refutationLineSan ?? ''}`;
         const cached = responseCache.get(cacheKey);
         if (cached) {
           sendJson(res, 200, cached);
@@ -706,6 +845,9 @@ export function aiCommentaryPlugin(): Plugin {
           `Played move: ${moveTag} (${playedUci})`,
           `Engine rating: ${rating} (win% loss: ${winLossStr})`,
           `Eval swing (White perspective): ${body.evalBeforeText ?? '?'} -> ${body.evalAfterText ?? '?'}`,
+          lookaheadMoves
+            ? `Coaching mode: BEGINNER HORIZON (${lookaheadMoves} moves ahead = ${lookaheadMoves * 2} half-moves). Explain strictly based on concrete threats, captures, checks, and piece safety within ${lookaheadMoves} moves—do NOT talk about 10-move engine plans.`
+            : null,
           '',
           '=== VERIFIED BOARD FACT SHEET ===',
           moveFact,
@@ -899,56 +1041,121 @@ export function aiCommentaryPlugin(): Plugin {
         }
 
         const model = resolveModel(body.model);
+        const lookaheadTag =
+          typeof body.lookaheadMoves === 'number' ? `h${body.lookaheadMoves}` : 'full';
         const gameKey =
           typeof body.gameId === 'string' && body.gameId.trim()
             ? body.gameId.trim()
             : `${body.white ?? 'w'}|${body.black ?? 'b'}|${moments.map((m) => `${m.moveNumber}${m.san}`).join(',')}`;
-        const cacheKey = `v5|review|${model}|${gameKey}`;
+        const cacheKey = `v6|review|${model}|${lookaheadTag}|${gameKey}`;
         const cached = reviewCache.get(cacheKey);
         if (cached) {
           sendJson(res, 200, cached);
           return;
         }
 
+        const playedSide = body.playedAs === 'black' ? 'black' : 'white';
+        let factBudget = 6;
         const momentsText = moments
           .map((m) => {
             const tag = `${m.moveNumber}${m.mover === 'black' ? '...' : '.'} ${m.san}`;
+            const plyTag = typeof m.ply === 'number' ? ` (ply ${m.ply})` : '';
             const extra = [
               m.betterLineSan ? `best: ${m.betterLineSan}` : null,
               m.refutationLineSan ? `refutation: ${m.refutationLineSan}` : null,
             ]
               .filter(Boolean)
               .join(' | ');
-            return `- ${tag} [${m.rating}] (${m.evalBefore} -> ${m.evalAfter})${extra ? ` — ${extra}` : ''}`;
+            let headerLine = `- ${tag}${plyTag} [${m.rating}] (${m.evalBefore} -> ${m.evalAfter})${extra ? ` — ${extra}` : ''}`;
+
+            if (
+              factBudget > 0 &&
+              m.beforeFen &&
+              m.playedUci &&
+              (m.mover === playedSide || factBudget > 3)
+            ) {
+              factBudget -= 1;
+              const boardBefore = describeBoardPieces(m.beforeFen);
+              const moveFact = describeMoveFact(m.beforeFen, m.playedUci);
+              const betterFact = m.betterLineSan
+                ? annotateSanLine(m.beforeFen, m.betterLineSan)
+                : null;
+              headerLine += `\n  [Board before ${tag}]:\n  ${boardBefore.replace(/\n/g, '\n  ')}\n  [Move details]:\n  ${moveFact.replace(/\n/g, '\n  ')}${
+                betterFact ? `\n  [Better continuation]:\n  ${betterFact.replace(/\n/g, '\n  ')}` : ''
+              }`;
+            }
+            return headerLine;
           })
-          .join('\n');
+          .join('\n\n');
+
+        const parseSpecificLesson = (raw: unknown): SpecificGameLesson | null => {
+          if (!raw || typeof raw !== 'object') return null;
+          const obj = raw as Record<string, unknown>;
+          const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+          const whatHappened =
+            typeof obj.whatHappened === 'string' ? obj.whatHappened.trim() : '';
+          const specificRule =
+            typeof obj.specificRule === 'string' ? obj.specificRule.trim() : '';
+          if (!title || !specificRule) return null;
+          const moveNumber =
+            typeof obj.moveNumber === 'number' && Number.isFinite(obj.moveNumber)
+              ? Math.round(obj.moveNumber)
+              : null;
+          const ply =
+            typeof obj.ply === 'number' && Number.isFinite(obj.ply)
+              ? Math.round(obj.ply)
+              : null;
+          return {
+            title,
+            moveNumber,
+            ply,
+            whatHappened: whatHappened || specificRule,
+            specificRule,
+          };
+        };
 
         const userPrompt = [
           `Players: White ${body.white ?? 'White'} vs Black ${body.black ?? 'Black'}`,
-          `User played as: ${body.playedAs === 'black' ? 'Black' : 'White'}`,
+          `User played as: ${playedSide === 'black' ? 'Black' : 'White'} (teach lessons specifically from this player's perspective!)`,
           `Result: ${body.result ?? '*'}`,
           `Accuracy: White ${body.whiteAccuracy !== null && body.whiteAccuracy !== undefined ? `${body.whiteAccuracy.toFixed(1)}%` : '?'} | Black ${body.blackAccuracy !== null && body.blackAccuracy !== undefined ? `${body.blackAccuracy.toFixed(1)}%` : '?'}`,
+          typeof body.estimatedElo === 'number'
+            ? `Estimated Game Elo Performance for user: ~${body.estimatedElo} Elo`
+            : null,
+          typeof body.lookaheadMoves === 'number'
+            ? `Grading Horizon: Beginner Mode (${body.lookaheadMoves} moves ahead)`
+            : 'Grading Horizon: Full Stockfish d18',
           '',
-          'Key moments (Stockfish d18):',
+          '=== VERIFIED KEY MOMENTS FROM THIS GAME ===',
           momentsText,
           '',
           '=== CORE CHESS COACH LESSONS ===',
           formatLessonsForPrompt(),
-        ].join('\n');
+        ]
+          .filter((x) => x !== null)
+          .join('\n');
 
         const parsed = await callDeepSeekJson({
           apiKey,
           model,
           systemPrompt: GAME_REVIEW_SYSTEM_PROMPT,
           userPrompt,
-          flashMaxTokens: 3500,
-          proMaxTokens: 7000,
+          flashMaxTokens: 4500,
+          proMaxTokens: 8192,
         });
 
         if (!parsed || typeof parsed.summary !== 'string' || !parsed.summary.trim()) {
           sendJson(res, 502, { error: 'Game review unavailable' });
           return;
         }
+
+        const mainLesson = parseSpecificLesson(parsed.mainLesson);
+        const secondaryLessons = Array.isArray(parsed.secondaryLessons)
+          ? parsed.secondaryLessons
+              .map((item) => parseSpecificLesson(item))
+              .filter((item): item is SpecificGameLesson => item !== null)
+              .slice(0, 2)
+          : [];
 
         const turningPoints = Array.isArray(parsed.turningPoints)
           ? parsed.turningPoints
@@ -976,6 +1183,8 @@ export function aiCommentaryPlugin(): Plugin {
 
         const result: GameReviewPayload = {
           summary: parsed.summary.trim(),
+          mainLesson,
+          secondaryLessons,
           turningPoints,
           lessonsApplied,
         };
@@ -986,6 +1195,136 @@ export function aiCommentaryPlugin(): Plugin {
         const msg = err instanceof Error ? err.message : 'Game review error';
         console.warn(`[ai-review] ${msg}`);
         sendJson(res, 502, { error: 'Game review unavailable' });
+      }
+    });
+
+    server.middlewares.use('/api/coach-chat', async (req, res, next) => {
+      const pathOnly = (req.url || '/').split('?')[0];
+      if (req.method !== 'POST' || (pathOnly !== '/' && pathOnly !== '')) {
+        next();
+        return;
+      }
+
+      const apiKey = getDeepSeekApiKey();
+      if (!apiKey) {
+        sendJson(res, 503, { error: 'DEEPSEEK_API_KEY not configured' });
+        return;
+      }
+
+      try {
+        const body = await readJsonBody<CoachChatRequestBody>(req);
+        const fen = typeof body.fen === 'string' ? body.fen.trim() : '';
+        const question =
+          typeof body.question === 'string' ? body.question.trim().slice(0, 1200) : '';
+
+        if (!fen || !question) {
+          sendJson(res, 400, { error: 'Missing position FEN or question' });
+          return;
+        }
+
+        const model = resolveModel(body.model);
+        const sideToMove = body.sideToMove === 'black' ? 'Black' : 'White';
+        const playedAs = body.playedAs === 'black' ? 'Black' : 'White';
+        const bestMoveSan =
+          typeof body.bestMoveSan === 'string' && body.bestMoveSan.trim()
+            ? body.bestMoveSan.trim()
+            : null;
+        const bestLineSan =
+          typeof body.bestLineSan === 'string' && body.bestLineSan.trim()
+            ? body.bestLineSan.trim()
+            : bestMoveSan;
+
+        const boardFact = describeBoardPieces(fen);
+        const annotatedBest = annotateSanLine(fen, bestLineSan);
+        const priorTurns = Array.isArray(body.history)
+          ? body.history
+              .filter(
+                (t): t is CoachChatTurn =>
+                  Boolean(t) &&
+                  (t.role === 'user' || t.role === 'assistant') &&
+                  typeof t.content === 'string' &&
+                  t.content.trim().length > 0,
+              )
+              .slice(-6)
+          : [];
+
+        const priorTranscript =
+          priorTurns.length > 0
+            ? priorTurns
+                .map((t) => `${t.role === 'user' ? 'Student' : 'Coach'}: ${t.content.trim()}`)
+                .join('\n\n')
+            : null;
+
+        const moveContextLabel =
+          typeof body.ply === 'number' && body.ply > 0
+            ? `After Move ${body.moveNumber ?? Math.ceil(body.ply / 2)}${
+                body.ply % 2 === 0 ? '...' : '.'
+              } ${body.lastMoveSan ?? ''}`
+            : 'Starting / current board position';
+
+        const userPrompt = [
+          `Student is playing / reviewing from: ${playedAs}'s perspective`,
+          `Position context: ${moveContextLabel} (${sideToMove} to move next)`,
+          body.recentMovesSan ? `Recent moves leading here: ${body.recentMovesSan}` : null,
+          body.evalText ? `Stockfish evaluation (White perspective): ${body.evalText}` : null,
+          typeof body.lookaheadMoves === 'number'
+            ? `Student lookahead horizon: ${body.lookaheadMoves} moves ahead (explain plans simply within ${body.lookaheadMoves} moves)`
+            : null,
+          '',
+          '=== VERIFIED BOARD FACT SHEET (CURRENT POSITION) ===',
+          boardFact,
+          bestMoveSan ? `Stockfish top move for ${sideToMove}: ${bestMoveSan}` : null,
+          annotatedBest ? `Stockfish short continuation:\n${annotatedBest}` : null,
+          priorTranscript ? `\n=== PRIOR CONVERSATION ===\n${priorTranscript}` : null,
+          '',
+          `=== STUDENT'S QUESTION ===\n${question}`,
+        ]
+          .filter((x) => x !== null)
+          .join('\n');
+
+        let parsed = await callDeepSeekJson({
+          apiKey,
+          model,
+          systemPrompt: COACH_CHAT_SYSTEM_PROMPT,
+          userPrompt,
+          flashMaxTokens: 3500,
+          proMaxTokens: 7000,
+        });
+
+        if (parsed && typeof parsed.answer === 'string' && parsed.answer.trim()) {
+          const hallucinations = findHallucinations(
+            parsed.answer,
+            fen,
+            fen,
+            bestLineSan,
+            null,
+          );
+          if (hallucinations.length > 0) {
+            const retryPrompt = `${userPrompt}\n\n=== CORRECTION REQUIRED ===\nYour draft contained factual square/piece errors:\n- ${hallucinations.join('\n- ')}\nRewrite strictly obeying the VERIFIED BOARD FACT SHEET.`;
+            const retried = await callDeepSeekJson({
+              apiKey,
+              model,
+              systemPrompt: COACH_CHAT_SYSTEM_PROMPT,
+              userPrompt: retryPrompt,
+              flashMaxTokens: 3500,
+              proMaxTokens: 7000,
+            });
+            if (retried && typeof retried.answer === 'string' && retried.answer.trim()) {
+              parsed = retried;
+            }
+          }
+        }
+
+        if (!parsed || typeof parsed.answer !== 'string' || !parsed.answer.trim()) {
+          sendJson(res, 502, { error: 'Coach chat unavailable' });
+          return;
+        }
+
+        sendJson(res, 200, { answer: parsed.answer.trim() });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Coach chat error';
+        console.warn(`[ai-coach-chat] ${msg}`);
+        sendJson(res, 502, { error: 'Coach chat unavailable' });
       }
     });
   };

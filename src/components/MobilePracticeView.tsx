@@ -38,6 +38,12 @@ import {
   type WalkthroughStep,
 } from '../analysis/commentary';
 import {
+  getTargetPliesDepth,
+  loadGradingSettings,
+  persistGradingSettings,
+  type GradingSettings,
+} from '../analysis/gradingSettings';
+import {
   buildAutoSaveName,
   createPracticeSaveId,
   deletePracticeSave,
@@ -65,6 +71,7 @@ import { CoachHintBanner } from './CoachHintBanner';
 import { CommentaryCard } from './CommentaryCard';
 import { EvalBar } from './EvalBar';
 import { EvalGraph } from './EvalGraph';
+import { GradingHorizonControl } from './GradingHorizonControl';
 import { MoveList } from './MoveList';
 import { PlayerBar } from './PlayerBar';
 import { SavedGamesPanel } from './SavedGamesPanel';
@@ -91,6 +98,17 @@ export function MobilePracticeView() {
   );
   const [botEnabled, setBotEnabled] = useState(() => initialSave?.botEnabled ?? true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [gradingSettings, setGradingSettings] = useState<GradingSettings>(() =>
+    loadGradingSettings(),
+  );
+  const updateGradingSettings = useCallback((next: GradingSettings) => {
+    setGradingSettings(next);
+    persistGradingSettings(next);
+  }, []);
+  const targetDepthPlies = getTargetPliesDepth(gradingSettings);
+  const effectiveLookaheadMoves = gradingSettings.beginnerMode
+    ? gradingSettings.lookaheadMoves
+    : null;
   const [soundEnabled, setSoundEnabledState] = useState(() => isSoundEnabled());
   const toggleSound = useCallback(() => {
     setSoundEnabledState((prev) => {
@@ -166,11 +184,12 @@ export function MobilePracticeView() {
     preloadSounds();
   }, []);
 
+  const initialDepthRef = useRef(targetDepthPlies);
   useEffect(() => {
     const engine = new StockfishManager((nextAnalyses, nextAnalyzingPly) => {
       setAnalyses(nextAnalyses);
       setAnalyzingPly(nextAnalyzingPly);
-    });
+    }, initialDepthRef.current);
     const bot = new StockfishBot();
     engineRef.current = engine;
     botRef.current = bot;
@@ -185,6 +204,10 @@ export function MobilePracticeView() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    engineRef.current?.setTargetDepth(targetDepthPlies);
+  }, [targetDepthPlies]);
 
   useEffect(() => {
     engineRef.current?.syncPositions(plies);
@@ -679,7 +702,8 @@ export function MobilePracticeView() {
   );
 
   const readyBestMove =
-    activeAnalysis && (activeAnalysis.final || activeAnalysis.depth >= 14)
+    activeAnalysis &&
+    (activeAnalysis.final || activeAnalysis.depth >= Math.min(14, targetDepthPlies))
       ? activeAnalysis.bestMove
       : null;
 
@@ -888,6 +912,11 @@ export function MobilePracticeView() {
                 </button>
               </div>
             </div>
+
+            <GradingHorizonControl
+              settings={gradingSettings}
+              onChange={updateGradingSettings}
+            />
 
             <div className="practice-elo-row">
               <span className="practice-elo-label">Board Audio</span>
@@ -1108,6 +1137,7 @@ export function MobilePracticeView() {
           <CommentaryCard
             commentary={activeCommentary}
             aiModel={aiModel}
+            lookaheadMoves={effectiveLookaheadMoves}
             walkthrough={walkthrough}
             onStartWalkthrough={(kind, steps: WalkthroughStep[]) => {
               setWalkthrough({
@@ -1153,6 +1183,8 @@ export function MobilePracticeView() {
         classifications={classifications}
         whiteName={whitePlayer.name}
         blackName={blackPlayer.name}
+        highlightSide={playerColor}
+        targetDepthPlies={targetDepthPlies}
       />
 
       <EvalGraph

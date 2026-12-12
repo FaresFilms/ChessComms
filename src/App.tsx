@@ -10,12 +10,14 @@ import {
   EyeOff,
   History,
   Lightbulb,
+  MessageCircle,
   MessageSquareText,
   Play,
   Plus,
   Radio,
   RefreshCw,
   RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Tv,
   Volume2,
@@ -44,6 +46,12 @@ import {
   type WalkthroughStep,
 } from './analysis/commentary';
 import {
+  getTargetPliesDepth,
+  loadGradingSettings,
+  persistGradingSettings,
+  type GradingSettings,
+} from './analysis/gradingSettings';
+import {
   buildAutoSaveName,
   createPracticeSaveId,
   deletePracticeSave,
@@ -66,11 +74,13 @@ import {
 } from './analysis/sounds';
 import { AccuracyPanel } from './components/AccuracyPanel';
 import { ChessBoard, type BoardBadge } from './components/ChessBoard';
+import { CoachChatPanel } from './components/CoachChatPanel';
 import { CoachHintBanner } from './components/CoachHintBanner';
 import { CommentaryCard } from './components/CommentaryCard';
 import { EvalBar } from './components/EvalBar';
 import { EvalGraph } from './components/EvalGraph';
 import { GameAnalysisView } from './components/GameAnalysisView';
+import { GradingHorizonControl } from './components/GradingHorizonControl';
 import { MoveList } from './components/MoveList';
 import { PlayerBar } from './components/PlayerBar';
 import { SavedGamesPanel } from './components/SavedGamesPanel';
@@ -107,11 +117,25 @@ export function App() {
   const [mode, setMode] = useState<'lichess' | 'local' | 'practice' | 'analyze'>(() => {
     try {
       const p = new URLSearchParams(window.location.search);
-      return p.has('game') || p.get('tab') === 'analyze' ? 'analyze' : 'lichess';
+      if (p.has('game') || p.get('tab') === 'analyze') return 'analyze';
+      return getLastAppMode() ?? 'practice';
     } catch {
-      return 'lichess';
+      return 'practice';
     }
   });
+  const [gradingSettings, setGradingSettings] = useState<GradingSettings>(() =>
+    loadGradingSettings(),
+  );
+  const updateGradingSettings = useCallback((next: GradingSettings) => {
+    setGradingSettings(next);
+    persistGradingSettings(next);
+  }, []);
+  const targetDepthPlies = getTargetPliesDepth(gradingSettings);
+  const effectiveLookaheadMoves = gradingSettings.beginnerMode
+    ? gradingSettings.lookaheadMoves
+    : null;
+  const [practiceSettingsOpen, setPracticeSettingsOpen] = useState(false);
+  const [practiceTab, setPracticeTab] = useState<'coach' | 'chat'>('coach');
   const [gameId, setGameId] = useState<string | null>(null);
   const [streamState, setStreamState] = useState<StreamState>('idle');
   const [statusMessage, setStatusMessage] = useState<string>('');
@@ -198,17 +222,23 @@ export function App() {
   }, [mode]);
 
   // Initialize single-threaded Stockfish WASM worker once
+  const initialDepthRef = useRef(targetDepthPlies);
+  const didAutoStartRef = useRef(false);
   useEffect(() => {
     const manager = new StockfishManager((nextAnalyses, nextAnalyzingPly) => {
       setAnalyses(nextAnalyses);
       setAnalyzingPly(nextAnalyzingPly);
-    });
+    }, initialDepthRef.current);
     engineRef.current = manager;
     return () => {
       manager.destroy();
       engineRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    engineRef.current?.setTargetDepth(targetDepthPlies);
+  }, [targetDepthPlies]);
 
   // Cleanup stream & bot on unmount
   useEffect(() => {
@@ -587,23 +617,27 @@ export function App() {
     playerColor,
   ]);
 
-  // Auto-resume last active Practice game on reload/redeploy
+  // Auto-resume last active Practice game (or initialize fresh Practice board) on mount
   useEffect(() => {
+    if (didAutoStartRef.current) return;
+    didAutoStartRef.current = true;
     try {
       const p = new URLSearchParams(window.location.search);
       if (p.has('game') || p.get('tab') === 'analyze') return;
     } catch {
       // ignore URL errors
     }
-    if (getLastAppMode() !== 'practice') return;
+    const desiredMode = getLastAppMode() ?? 'practice';
+    if (desiredMode !== 'practice') return;
     const saved = loadSavedPracticeGames();
-    if (saved.length === 0) return;
     const activeId = getActivePracticeSaveId();
     const target = (activeId && saved.find((g) => g.id === activeId)) || saved[0];
     if (target) {
       loadPracticeSave(target);
+    } else {
+      startPracticeGame('white');
     }
-  }, [loadPracticeSave]);
+  }, [loadPracticeSave, startPracticeGame]);
 
   // Auto-save active Practice game whenever moves or options change
   useEffect(() => {
@@ -1247,20 +1281,22 @@ export function App() {
   }, [practiceCanMove, currentFen]);
 
   const readyBestMove =
-    activeAnalysis && (activeAnalysis.final || activeAnalysis.depth >= 14)
+    activeAnalysis &&
+    (activeAnalysis.final || activeAnalysis.depth >= Math.min(14, targetDepthPlies))
       ? activeAnalysis.bestMove
       : null;
 
   const hintMoveUci = mode === 'practice' && hintVisible ? readyBestMove : null;
   const hintSan = hintMoveUci ? uciMoveToSan(currentFen, hintMoveUci) : null;
-  const coachBestSan =
-    mode === 'practice' && coachHintVisible && readyBestMove
-      ? uciMoveToSan(currentFen, readyBestMove)
-      : null;
+  const liveBestSan = readyBestMove ? uciMoveToSan(currentFen, readyBestMove) : null;
+  const liveBestLineSan = uciPvToSan(
+    currentFen,
+    activeAnalysis?.pv,
+    Math.max(2, Math.min(6, targetDepthPlies)),
+  );
+  const coachBestSan = mode === 'practice' && coachHintVisible ? liveBestSan : null;
   const coachBestLineSan =
-    mode === 'practice' && coachHintVisible
-      ? uciPvToSan(currentFen, activeAnalysis?.pv, 4)
-      : null;
+    mode === 'practice' && coachHintVisible ? liveBestLineSan : null;
 
   const toggleCommentary = useCallback(() => {
     setCommentaryEnabled((prev) => {
@@ -1323,124 +1359,127 @@ export function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <Sparkles size={22} className="brand-icon" />
-          <h1>Live Chess Commentator</h1>
+          <div className="brand-mark">
+            <Sparkles size={19} className="brand-icon" />
+          </div>
+          <div className="brand-text">
+            <h1>ChessComms</h1>
+            <span className="brand-sub">Personal AI Chess Coach</span>
+          </div>
         </div>
 
-        <form className="watch-form" onSubmit={handleSubmit}>
-          <input
-            type="text"
-            className="url-input"
-            value={urlInput}
-            onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="Paste Lichess game URL or ID (e.g. AbC123xy)"
-            aria-label="Lichess game URL or ID"
-          />
-          <button type="submit" className="btn btn-primary">
-            Watch
-          </button>
+        <nav className="nav-tabs" aria-label="Primary Modes">
           <button
             type="button"
-            className="btn btn-secondary"
-            onClick={handleWatchTv}
-            disabled={tvLoading}
-            title="Load a live featured game from Lichess TV"
-          >
-            <Tv size={16} />
-            <span>{tvLoading ? 'Loading...' : 'Lichess TV'}</span>
-          </button>
-          <button
-            type="button"
-            className={`btn btn-secondary ${mode === 'local' ? 'btn-local-active' : ''}`}
-            onClick={startLocalEvent}
-            title="Host a zero-delay local Wi-Fi match for phones"
-          >
-            <Wifi size={16} />
-            <span>Local Event</span>
-          </button>
-          <button
-            type="button"
-            className={`btn btn-secondary ${mode === 'practice' ? 'btn-local-active' : ''}`}
+            className={`nav-tab ${mode === 'practice' ? 'nav-tab-active' : ''}`}
             onClick={openPracticeMode}
-            title="Practice against a configurable-Elo bot with hints and instant feedback"
           >
             <Bot size={16} />
-            <span>Practice vs Bot</span>
+            <span>Practice &amp; Lab</span>
           </button>
+
           <button
             type="button"
-            className={`btn btn-secondary ${mode === 'analyze' ? 'btn-local-active' : ''}`}
+            className={`nav-tab ${mode === 'analyze' ? 'nav-tab-active' : ''}`}
             onClick={() => {
               streamRef.current?.stop();
               localStopRef.current?.();
               botRef.current?.cancelPending();
               setMode('analyze');
             }}
-            title="Full game analysis of recorded Chess.com games & PGNs with Slowrun lessons"
           >
             <History size={16} />
             <span>Analyze Games</span>
           </button>
-        </form>
 
-        {mode !== 'analyze' && (
-          <div className="topbar-actions">
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() =>
-                setOrientation((o) => (o === 'white' ? 'black' : 'white'))
-              }
-              title="Flip board"
-            >
-              <ArrowLeftRight size={16} />
-              <span>Flip</span>
-            </button>
+          <button
+            type="button"
+            className={`nav-tab ${mode === 'lichess' ? 'nav-tab-active' : ''}`}
+            onClick={() => {
+              localStopRef.current?.();
+              botRef.current?.cancelPending();
+              setMode('lichess');
+            }}
+          >
+            <Tv size={16} />
+            <span>Watch Live</span>
+          </button>
 
-            <button
-              type="button"
-              className={`btn btn-ghost ${showBestMoveArrow ? 'btn-active' : ''}`}
-              onClick={() => setShowBestMoveArrow((v) => !v)}
-              title="Toggle engine best move arrow"
-            >
-              {showBestMoveArrow ? <Eye size={16} /> : <EyeOff size={16} />}
-              <span>Best Move</span>
-            </button>
+          <button
+            type="button"
+            className={`nav-tab ${mode === 'local' ? 'nav-tab-active' : ''}`}
+            onClick={startLocalEvent}
+          >
+            <Wifi size={16} />
+            <span>Local Wi-Fi</span>
+          </button>
+        </nav>
 
-            <button
-              type="button"
-              className={`btn btn-ghost ${soundEnabled ? 'btn-active' : ''}`}
-              onClick={toggleSound}
-              title={soundEnabled ? 'Mute board sounds' : 'Unmute board sounds'}
-            >
-              {soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
-              <span>{soundEnabled ? 'Sound' : 'Muted'}</span>
-            </button>
+        <div className="topbar-actions">
+          <button
+            type="button"
+            className={`horizon-pill-btn ${gradingSettings.beginnerMode ? 'horizon-pill-beginner' : ''}`}
+            onClick={() =>
+              updateGradingSettings({
+                ...gradingSettings,
+                beginnerMode: !gradingSettings.beginnerMode,
+              })
+            }
+            title="Toggle Beginner lookahead grading vs Full 18-ply engine"
+          >
+            <span>
+              {gradingSettings.beginnerMode
+                ? `Beginner • ${gradingSettings.lookaheadMoves}m`
+                : 'Full d18'}
+            </span>
+          </button>
 
-            {gameId && mode !== 'practice' && (
+          {mode !== 'analyze' && (
+            <>
               <button
                 type="button"
-                className="btn btn-ghost"
-                onClick={() => (mode === 'local' ? startLocalEvent() : startWatching(gameId))}
-                title="Force fresh resync"
+                className="btn btn-ghost btn-sm"
+                onClick={() =>
+                  setOrientation((o) => (o === 'white' ? 'black' : 'white'))
+                }
+                title="Flip board"
               >
-                <RefreshCw size={16} />
-                <span>Resync</span>
+                <ArrowLeftRight size={15} />
+                <span>Flip</span>
               </button>
-            )}
 
-            {plies.length > 0 && !followingLive && (
               <button
                 type="button"
-                className="btn btn-live-jump"
-                onClick={() => handleSelectPly(latestPly)}
+                className={`btn btn-ghost btn-sm ${showBestMoveArrow ? 'btn-active' : ''}`}
+                onClick={() => setShowBestMoveArrow((v) => !v)}
+                title="Toggle engine best move arrow"
               >
-                <Radio size={15} />
-                <span>Back to Live</span>
+                {showBestMoveArrow ? <Eye size={15} /> : <EyeOff size={15} />}
+                <span>Best</span>
               </button>
-            )}
-          </div>
-        )}
+
+              <button
+                type="button"
+                className={`btn btn-ghost btn-sm ${soundEnabled ? 'btn-active' : ''}`}
+                onClick={toggleSound}
+                title={soundEnabled ? 'Mute board sounds' : 'Unmute board sounds'}
+              >
+                {soundEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+              </button>
+
+              {plies.length > 0 && !followingLive && (
+                <button
+                  type="button"
+                  className="btn btn-live-jump btn-sm"
+                  onClick={() => handleSelectPly(latestPly)}
+                >
+                  <Radio size={14} />
+                  <span>Live</span>
+                </button>
+              )}
+            </>
+          )}
+        </div>
       </header>
 
       {mode === 'analyze' ? (
@@ -1448,6 +1487,10 @@ export function App() {
           initialGameId={initialAnalyzeGameId}
           aiModel={aiModel}
           onChangeAiModel={updateAiModel}
+          gradingSettings={gradingSettings}
+          onChangeGradingSettings={updateGradingSettings}
+          soundEnabled={soundEnabled}
+          onToggleSound={toggleSound}
         />
       ) : (
       <main className="main-grid">
@@ -1556,7 +1599,7 @@ export function App() {
                 {streamState === 'live' && <span className="live-dot" />}
                 {streamState.toUpperCase()}
               </span>
-              {meta?.speed && (
+              {meta?.speed && mode !== 'practice' && (
                 <span className="meta-pill">
                   {meta.speed.toUpperCase()}
                   {meta.rated ? ' • RATED' : ''}
@@ -1573,128 +1616,73 @@ export function App() {
                 </a>
               )}
               {mode === 'local' && (
-                <span className="lichess-link">LOCAL WIFI</span>
+                <span className="lichess-link">LOCAL WI-FI MATCH</span>
               )}
               {mode === 'practice' && (
-                <span className="lichess-link">
-                  {botEnabled ? 'PRACTICE VS BOT' : 'BOTH SIDES LAB'}
+                <span className="practice-summary-tag">
+                  {botEnabled ? `vs ${botElo} Elo` : 'Both Sides Lab'} •{' '}
+                  {playerColor === 'white' ? 'White' : 'Black'} •{' '}
+                  {gradingSettings.beginnerMode
+                    ? `${gradingSettings.lookaheadMoves}m horizon`
+                    : 'Full d18'}
                 </span>
               )}
             </div>
 
+            {mode === 'lichess' && (
+              <form className="watch-panel-box" onSubmit={handleSubmit}>
+                <div className="watch-panel-row">
+                  <input
+                    type="text"
+                    className="url-input"
+                    value={urlInput}
+                    onChange={(e) => setUrlInput(e.target.value)}
+                    placeholder="Paste Lichess game URL or 8-char ID..."
+                    aria-label="Lichess game URL or ID"
+                  />
+                  <button type="submit" className="btn btn-primary btn-sm">
+                    Watch
+                  </button>
+                </div>
+                <div className="watch-panel-actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={handleWatchTv}
+                    disabled={tvLoading}
+                  >
+                    <Tv size={14} />
+                    <span>{tvLoading ? 'Loading...' : 'Watch Lichess TV'}</span>
+                  </button>
+                  {gameId && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => startWatching(gameId)}
+                    >
+                      <RefreshCw size={14} />
+                      <span>Resync</span>
+                    </button>
+                  )}
+                </div>
+                <GradingHorizonControl
+                  settings={gradingSettings}
+                  onChange={updateGradingSettings}
+                  compact
+                />
+              </form>
+            )}
+
             {mode === 'practice' && (
               <div className="practice-box">
-                <div className="practice-elo-row">
-                  <span className="practice-elo-label">
-                    Opponent:{' '}
-                    <strong>{botEnabled ? 'AI On' : 'Both Sides (Opening Lab)'}</strong>
-                  </span>
-                  <div className="practice-side-toggle">
-                    <button
-                      type="button"
-                      className={`side-chip ${botEnabled ? 'side-active' : ''}`}
-                      onClick={() => toggleBotEnabled(true)}
-                    >
-                      AI On
-                    </button>
-                    <button
-                      type="button"
-                      className={`side-chip ${!botEnabled ? 'side-active' : ''}`}
-                      onClick={() => toggleBotEnabled(false)}
-                    >
-                      Both Sides
-                    </button>
-                  </div>
-                </div>
-
-                <div className="practice-elo-row">
-                  <label htmlFor="bot-elo-slider" className="practice-elo-label">
-                    Bot Strength: <strong>{botElo} Elo</strong>
-                  </label>
-                  <div className="practice-side-toggle">
-                    <button
-                      type="button"
-                      className={`side-chip ${playerColor === 'white' ? 'side-active' : ''}`}
-                      onClick={() => handleSelectPracticeSide('white')}
-                    >
-                      Play White
-                    </button>
-                    <button
-                      type="button"
-                      className={`side-chip ${playerColor === 'black' ? 'side-active' : ''}`}
-                      onClick={() => handleSelectPracticeSide('black')}
-                    >
-                      Play Black
-                    </button>
-                  </div>
-                </div>
-
-                <input
-                  id="bot-elo-slider"
-                  type="range"
-                  min={400}
-                  max={2800}
-                  step={50}
-                  value={botElo}
-                  onChange={(e) => setBotElo(Number(e.target.value))}
-                  className="elo-slider"
-                />
-
-                <div className="elo-presets">
-                  {ELO_PRESETS.map((p) => (
-                    <button
-                      key={p.elo}
-                      type="button"
-                      className={`elo-preset-btn ${botElo === p.elo ? 'elo-preset-active' : ''}`}
-                      onClick={() => setBotElo(p.elo)}
-                    >
-                      {p.label} ({p.elo})
-                    </button>
-                  ))}
-                </div>
-
-                <div className="practice-elo-row">
-                  <span className="practice-elo-label">
-                    AI Coach: <strong>{aiModel === 'deepseek-v4-pro' ? 'DeepSeek V4 Pro' : 'DeepSeek V4.1 Flash'}</strong>
-                  </span>
-                  <div className="practice-side-toggle">
-                    <button
-                      type="button"
-                      className={`side-chip ${aiModel === 'deepseek-flash' ? 'side-active' : ''}`}
-                      onClick={() => updateAiModel('deepseek-flash')}
-                    >
-                      V4.1 Flash
-                    </button>
-                    <button
-                      type="button"
-                      className={`side-chip ${aiModel === 'deepseek-v4-pro' ? 'side-active' : ''}`}
-                      onClick={() => updateAiModel('deepseek-v4-pro')}
-                    >
-                      V4 Pro
-                    </button>
-                  </div>
-                </div>
-
-                <div className="practice-action-row practice-action-row-4">
+                <div className="practice-action-row practice-action-row-3">
                   <button
                     type="button"
-                    className={`btn btn-secondary btn-sm ${hintVisible ? 'btn-hint-active' : ''}`}
-                    disabled={streamState !== 'live' || botThinking || !followingLive}
-                    onClick={() => setHintVisible((v) => !v)}
+                    className="btn btn-primary btn-sm"
+                    onClick={() => startPracticeGame(playerColor)}
                   >
-                    <Lightbulb size={15} />
-                    <span>{hintVisible ? 'Hide Hint' : 'Hint'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className={`btn btn-secondary btn-sm ${commentaryEnabled ? 'btn-commentary-active' : ''}`}
-                    aria-pressed={commentaryEnabled}
-                    onClick={toggleCommentary}
-                    title="Toggle move explanations & board highlights"
-                  >
-                    <MessageSquareText size={15} />
-                    <span>Commentary</span>
+                    <Plus size={15} />
+                    <span>New Game</span>
                   </button>
 
                   <button
@@ -1709,15 +1697,26 @@ export function App() {
 
                   <button
                     type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => startPracticeGame(playerColor)}
+                    className={`btn btn-secondary btn-sm ${practiceSettingsOpen ? 'btn-active' : ''}`}
+                    onClick={() => setPracticeSettingsOpen((v) => !v)}
+                    title="Configure opponent, Elo, AI model, and lookahead horizon"
                   >
-                    <Plus size={15} />
-                    <span>New Game</span>
+                    <SlidersHorizontal size={15} />
+                    <span>{practiceSettingsOpen ? 'Hide Setup' : 'Setup'}</span>
                   </button>
                 </div>
 
-                <div className="practice-action-row practice-action-row-4">
+                <div className="practice-action-row practice-action-row-3">
+                  <button
+                    type="button"
+                    className={`btn btn-secondary btn-sm ${hintVisible ? 'btn-hint-active' : ''}`}
+                    disabled={streamState !== 'live' || botThinking || !followingLive}
+                    onClick={() => setHintVisible((v) => !v)}
+                  >
+                    <Lightbulb size={15} />
+                    <span>{hintVisible ? 'Hide Hint' : 'Exact Hint'}</span>
+                  </button>
+
                   <button
                     type="button"
                     className={`btn btn-secondary btn-sm ${coachHintVisible ? 'btn-coach-hint-active' : ''}`}
@@ -1725,7 +1724,7 @@ export function App() {
                     onClick={() => setCoachHintVisible((v) => !v)}
                   >
                     <Sparkles size={15} />
-                    <span>{coachHintVisible ? 'Hide Coach Hint' : 'Coach Hint (Nudge)'}</span>
+                    <span>{coachHintVisible ? 'Hide Nudge' : 'Coach Nudge'}</span>
                   </button>
 
                   <button
@@ -1736,9 +1735,120 @@ export function App() {
                     title="Have the AI play one move for the current side to move"
                   >
                     <Play size={15} />
-                    <span>{botThinking ? 'AI Thinking...' : 'Play AI Move'}</span>
+                    <span>{botThinking ? 'Thinking...' : 'Play AI Move'}</span>
                   </button>
                 </div>
+
+                {practiceSettingsOpen && (
+                  <div className="practice-settings-drawer">
+                    <div className="practice-elo-row">
+                      <span className="practice-elo-label">
+                        Mode:{' '}
+                        <strong>{botEnabled ? 'vs AI Bot' : 'Both Sides Lab'}</strong>
+                      </span>
+                      <div className="practice-side-toggle">
+                        <button
+                          type="button"
+                          className={`side-chip ${botEnabled ? 'side-active' : ''}`}
+                          onClick={() => toggleBotEnabled(true)}
+                        >
+                          AI On
+                        </button>
+                        <button
+                          type="button"
+                          className={`side-chip ${!botEnabled ? 'side-active' : ''}`}
+                          onClick={() => toggleBotEnabled(false)}
+                        >
+                          Both Sides
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="practice-elo-row">
+                      <label htmlFor="bot-elo-slider" className="practice-elo-label">
+                        Bot Strength: <strong>{botElo} Elo</strong>
+                      </label>
+                      <div className="practice-side-toggle">
+                        <button
+                          type="button"
+                          className={`side-chip ${playerColor === 'white' ? 'side-active' : ''}`}
+                          onClick={() => handleSelectPracticeSide('white')}
+                        >
+                          White
+                        </button>
+                        <button
+                          type="button"
+                          className={`side-chip ${playerColor === 'black' ? 'side-active' : ''}`}
+                          onClick={() => handleSelectPracticeSide('black')}
+                        >
+                          Black
+                        </button>
+                      </div>
+                    </div>
+
+                    <input
+                      id="bot-elo-slider"
+                      type="range"
+                      min={400}
+                      max={2800}
+                      step={50}
+                      value={botElo}
+                      onChange={(e) => setBotElo(Number(e.target.value))}
+                      className="elo-slider"
+                    />
+
+                    <div className="elo-presets">
+                      {ELO_PRESETS.map((p) => (
+                        <button
+                          key={p.elo}
+                          type="button"
+                          className={`elo-preset-btn ${botElo === p.elo ? 'elo-preset-active' : ''}`}
+                          onClick={() => setBotElo(p.elo)}
+                        >
+                          {p.label} ({p.elo})
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="practice-elo-row">
+                      <span className="practice-elo-label">
+                        AI Coach:{' '}
+                        <strong>
+                          {aiModel === 'deepseek-v4-pro' ? 'V4 Pro' : 'V4.1 Flash'}
+                        </strong>
+                      </span>
+                      <div className="practice-side-toggle">
+                        <button
+                          type="button"
+                          className={`side-chip ${aiModel === 'deepseek-flash' ? 'side-active' : ''}`}
+                          onClick={() => updateAiModel('deepseek-flash')}
+                        >
+                          V4.1 Flash
+                        </button>
+                        <button
+                          type="button"
+                          className={`side-chip ${aiModel === 'deepseek-v4-pro' ? 'side-active' : ''}`}
+                          onClick={() => updateAiModel('deepseek-v4-pro')}
+                        >
+                          V4 Pro
+                        </button>
+                        <button
+                          type="button"
+                          className={`side-chip ${commentaryEnabled ? 'side-active' : ''}`}
+                          onClick={toggleCommentary}
+                          title="Toggle live move commentary"
+                        >
+                          {commentaryEnabled ? 'Notes On' : 'Notes Off'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <GradingHorizonControl
+                  settings={gradingSettings}
+                  onChange={updateGradingSettings}
+                />
 
                 <SavedGamesPanel
                   saves={savedPracticeGames}
@@ -1749,64 +1859,6 @@ export function App() {
                   onRenameSave={handleRenamePracticeSave}
                   onDeleteSave={handleDeletePracticeSave}
                 />
-
-                {coachHintVisible && (
-                  <CoachHintBanner
-                    fen={currentFen}
-                    sideToMove={sideToMove}
-                    bestMoveSan={coachBestSan}
-                    bestLineSan={coachBestLineSan}
-                    evalText={formatEval(activeAnalysis?.eval)}
-                    aiModel={aiModel}
-                    exactHintVisible={hintVisible}
-                    onShowExactHint={() => setHintVisible(true)}
-                  />
-                )}
-
-                {hintVisible && (
-                  <div className="practice-hint-banner">
-                    <Lightbulb size={15} />
-                    <span>
-                      {hintSan
-                        ? `Suggested move: ${hintSan}`
-                        : 'Calculating best hint...'}
-                    </span>
-                  </div>
-                )}
-
-                {botThinking && (
-                  <div className="practice-thinking">Bot ({botElo}) is thinking...</div>
-                )}
-
-                {activeCommentary && (
-                  <CommentaryCard
-                    commentary={activeCommentary}
-                    aiModel={aiModel}
-                    walkthrough={walkthrough}
-                    onStartWalkthrough={(kind, steps: WalkthroughStep[]) => {
-                      setWalkthrough({
-                        kind,
-                        targetPly: activeCommentary.ply,
-                        stepIndex: 0,
-                        steps,
-                      });
-                    }}
-                    onStepWalkthrough={(stepIndex) => {
-                      setWalkthrough((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              stepIndex: Math.max(
-                                0,
-                                Math.min(prev.steps.length - 1, stepIndex),
-                              ),
-                            }
-                          : null,
-                      );
-                    }}
-                    onExitWalkthrough={() => setWalkthrough(null)}
-                  />
-                )}
               </div>
             )}
 
@@ -1858,6 +1910,14 @@ export function App() {
                     <Plus size={14} />
                     <span>New Game</span>
                   </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={startLocalEvent}
+                    title="Force fresh resync"
+                  >
+                    <RefreshCw size={14} />
+                  </button>
                 </div>
               </div>
             )}
@@ -1875,37 +1935,157 @@ export function App() {
                 {statusMessage}
               </div>
             )}
-
-            <div className="engine-strip">
-              <Cpu size={15} />
-              <span>
-                {plies.length === 0
-                  ? 'Stockfish 19 WASM ready'
-                  : analyzingPly !== null
-                    ? `Analyzing ply ${analyzingPly} (${finalizedCount}/${plies.length} done)`
-                    : `Analyzed all ${plies.length} positions`}
-              </span>
-              <span className="engine-eval-chip">
-                {formatEval(activeAnalysis?.eval)}
-                {activeAnalysis ? ` d${activeAnalysis.depth}` : ''}
-              </span>
-            </div>
           </div>
-
-          <MoveList
-            plies={plies}
-            classifications={classifications}
-            viewPly={viewPly}
-            followingLive={followingLive}
-            onSelectPly={handleSelectPly}
-          />
 
           <AccuracyPanel
             plies={plies}
             classifications={classifications}
             whiteName={whitePlayer.name}
             blackName={blackPlayer.name}
+            highlightSide={mode === 'practice' ? playerColor : undefined}
+            targetDepthPlies={targetDepthPlies}
           />
+
+          {mode === 'practice' ? (
+            <>
+              <div className="workspace-tabs" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={practiceTab === 'coach'}
+                  className={`workspace-tab ${practiceTab === 'coach' ? 'workspace-tab-active' : ''}`}
+                  onClick={() => setPracticeTab('coach')}
+                >
+                  <MessageSquareText size={14} />
+                  <span>Live Coach &amp; Moves</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={practiceTab === 'chat'}
+                  className={`workspace-tab ${practiceTab === 'chat' ? 'workspace-tab-active' : ''}`}
+                  onClick={() => setPracticeTab('chat')}
+                >
+                  <MessageCircle size={14} />
+                  <span>Ask Coach</span>
+                </button>
+              </div>
+
+              {practiceTab === 'coach' ? (
+                <div className="workspace-tab-panel">
+                  {coachHintVisible && (
+                    <CoachHintBanner
+                      fen={currentFen}
+                      sideToMove={sideToMove}
+                      bestMoveSan={coachBestSan}
+                      bestLineSan={coachBestLineSan}
+                      evalText={formatEval(activeAnalysis?.eval)}
+                      aiModel={aiModel}
+                      exactHintVisible={hintVisible}
+                      onShowExactHint={() => setHintVisible(true)}
+                    />
+                  )}
+
+                  {hintVisible && (
+                    <div className="practice-hint-banner">
+                      <Lightbulb size={15} />
+                      <span>
+                        {hintSan
+                          ? `Suggested move: ${hintSan}`
+                          : 'Calculating best hint...'}
+                      </span>
+                    </div>
+                  )}
+
+                  {botThinking && (
+                    <div className="practice-thinking">
+                      Bot ({botElo}) is thinking...
+                    </div>
+                  )}
+
+                  {activeCommentary && (
+                    <CommentaryCard
+                      commentary={activeCommentary}
+                      aiModel={aiModel}
+                      lookaheadMoves={effectiveLookaheadMoves}
+                      walkthrough={walkthrough}
+                      onStartWalkthrough={(kind, steps: WalkthroughStep[]) => {
+                        setWalkthrough({
+                          kind,
+                          targetPly: activeCommentary.ply,
+                          stepIndex: 0,
+                          steps,
+                        });
+                      }}
+                      onStepWalkthrough={(stepIndex) => {
+                        setWalkthrough((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                stepIndex: Math.max(
+                                  0,
+                                  Math.min(prev.steps.length - 1, stepIndex),
+                                ),
+                              }
+                            : null,
+                        );
+                      }}
+                      onExitWalkthrough={() => setWalkthrough(null)}
+                    />
+                  )}
+
+                  <MoveList
+                    plies={plies}
+                    classifications={classifications}
+                    viewPly={viewPly}
+                    followingLive={followingLive}
+                    onSelectPly={handleSelectPly}
+                  />
+                </div>
+              ) : (
+                <CoachChatPanel
+                  gameKey={`practice-${gameId ?? 'session'}`}
+                  aiModel={aiModel}
+                  fen={boardDisplay.fen}
+                  ply={viewPly}
+                  plies={plies}
+                  playedAs={playerColor}
+                  evalText={formatEval(activeAnalysis?.eval)}
+                  bestMoveSan={liveBestSan}
+                  bestLineSan={liveBestLineSan}
+                  lookaheadMoves={effectiveLookaheadMoves}
+                  onSelectPly={handleSelectPly}
+                />
+              )}
+            </>
+          ) : (
+            <MoveList
+              plies={plies}
+              classifications={classifications}
+              viewPly={viewPly}
+              followingLive={followingLive}
+              onSelectPly={handleSelectPly}
+            />
+          )}
+
+          <div className="engine-strip">
+            <Cpu size={15} />
+            <span>
+              {plies.length === 0
+                ? 'Stockfish 19 WASM ready'
+                : analyzingPly !== null
+                  ? `Grading ply ${analyzingPly} (${finalizedCount}/${plies.length})`
+                  : `Graded all ${plies.length} positions (${
+                      gradingSettings.beginnerMode
+                        ? `${gradingSettings.lookaheadMoves}m horizon`
+                        : 'Full d18'
+                    })`}
+            </span>
+            <span className="engine-eval-chip">
+              {formatEval(activeAnalysis?.eval)}
+              {activeAnalysis ? ` d${activeAnalysis.depth}` : ''}
+            </span>
+          </div>
         </aside>
       </main>
       )}

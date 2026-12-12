@@ -1,7 +1,7 @@
 import { Chess } from 'chess.js';
 import type { EvalScore, PlyRecord, PositionAnalysis } from '../types';
 
-const TARGET_DEPTH = 18;
+const DEFAULT_TARGET_DEPTH = 4;
 const MAX_MOVETIME_MS = 2500;
 
 type AnalysisListener = (analyses: Record<number, PositionAnalysis>, analyzingPly: number | null) => void;
@@ -32,7 +32,11 @@ function validateLegalMove(fen: string, uci: string | null): boolean {
   }
 }
 
-function checkTerminalPosition(ply: number, fen: string): PositionAnalysis | null {
+function checkTerminalPosition(
+  ply: number,
+  fen: string,
+  targetDepth: number,
+): PositionAnalysis | null {
   try {
     const chess = new Chess(fen);
     if (chess.isCheckmate()) {
@@ -44,7 +48,7 @@ function checkTerminalPosition(ply: number, fen: string): PositionAnalysis | nul
         eval: { type: 'mate', value: 0, mateWinner: winner },
         bestMove: null,
         pv: [],
-        depth: TARGET_DEPTH,
+        depth: targetDepth,
         final: true,
       };
     }
@@ -55,7 +59,7 @@ function checkTerminalPosition(ply: number, fen: string): PositionAnalysis | nul
         eval: { type: 'cp', value: 0 },
         bestMove: null,
         pv: [],
-        depth: TARGET_DEPTH,
+        depth: targetDepth,
         final: true,
       };
     }
@@ -84,10 +88,39 @@ export class StockfishManager {
   private needNewGame = false;
   private lastEmitTime = 0;
   private generation = 0;
+  private targetDepth: number;
 
-  constructor(listener: AnalysisListener) {
+  constructor(listener: AnalysisListener, initialTargetDepth = DEFAULT_TARGET_DEPTH) {
     this.listener = listener;
+    this.targetDepth = Math.max(2, Math.min(22, Math.round(initialTargetDepth)));
     this.initWorker();
+  }
+
+  getTargetDepth(): number {
+    return this.targetDepth;
+  }
+
+  setTargetDepth(nextDepthPlies: number): void {
+    const clamped = Math.max(2, Math.min(22, Math.round(nextDepthPlies)));
+    if (clamped === this.targetDepth) return;
+    this.targetDepth = clamped;
+    this.analyses = {};
+    this.pendingSearch = null;
+
+    for (const p of this.knownPlies) {
+      const terminal = checkTerminalPosition(p.ply, p.fen, this.targetDepth);
+      if (terminal) {
+        this.analyses[p.ply] = terminal;
+      }
+    }
+
+    if (this.activePly !== null && !this.stopping) {
+      this.stopping = true;
+      this.send('stop');
+    }
+
+    this.emit();
+    this.scheduleNext();
   }
 
   private initWorker(): void {
@@ -139,7 +172,7 @@ export class StockfishManager {
 
     for (const p of plies) {
       if (!this.analyses[p.ply]) {
-        const terminal = checkTerminalPosition(p.ply, p.fen);
+        const terminal = checkTerminalPosition(p.ply, p.fen, this.targetDepth);
         if (terminal) {
           this.analyses[p.ply] = terminal;
           changed = true;
@@ -264,7 +297,7 @@ export class StockfishManager {
     this.lastEmitTime = 0;
 
     this.send(`position fen ${record.fen}`);
-    this.send(`go depth ${TARGET_DEPTH} movetime ${MAX_MOVETIME_MS}`);
+    this.send(`go depth ${this.targetDepth} movetime ${MAX_MOVETIME_MS}`);
     this.emit();
   }
 
@@ -340,11 +373,12 @@ export class StockfishManager {
     this.activeEval = evalScore;
     this.activeDepth = depth;
     if (pvSectionMatch) {
+      const maxPvLen = Math.max(2, Math.min(8, this.targetDepth));
       const moves = pvSectionMatch[1]
         .trim()
         .split(/\s+/)
         .filter((m) => /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(m))
-        .slice(0, 6);
+        .slice(0, maxPvLen);
       if (moves.length > 0) {
         this.activePv = moves;
         this.activeBestMove = moves[0];
@@ -357,7 +391,7 @@ export class StockfishManager {
     if (
       this.activePly !== null &&
       this.activePly === latestPly &&
-      (depth >= 8 || now - this.lastEmitTime >= 150)
+      (depth >= Math.min(8, this.targetDepth) || now - this.lastEmitTime >= 150)
     ) {
       this.lastEmitTime = now;
       this.analyses = {

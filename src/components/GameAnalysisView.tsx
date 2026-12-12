@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  ArrowRight,
   BookOpen,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
   FileText,
+  GraduationCap,
   History,
+  MessageCircle,
+  MessageSquareText,
   Radio,
   RefreshCw,
   Sparkles,
+  Target,
   Trash2,
   Volume2,
   VolumeX,
@@ -21,7 +26,9 @@ import {
   type AiCoachModel,
   type AiGameReviewResult,
   type GameReviewKeyMoment,
+  type SpecificGameLesson,
 } from '../analysis/aiCommentary';
+import { uciMoveToSan, uciPvToSan } from '../analysis/chessHelpers';
 import { classifyMove, formatEval } from '../analysis/classify';
 import { COACH_LESSONS, SLOWRUN_SOURCES } from '../analysis/coachLessons';
 import {
@@ -31,59 +38,63 @@ import {
   type WalkthroughStep,
 } from '../analysis/commentary';
 import {
+  computePlayerGameGrade,
+  loadStoredGameGrades,
+  saveStoredGameGrade,
+  type StoredGameGrade,
+} from '../analysis/eloEstimate';
+import {
   deleteRecordedGame,
   fetchRecordedGames,
-  formatRelativeDate,
   importChessComUsername,
   parsePgnToPlies,
   saveRecordedGame,
   type RecordedGame,
 } from '../analysis/gamesClient';
 import {
-  isSoundEnabled,
-  playMoveSound,
-  preloadSounds,
-  setSoundEnabled as persistSoundEnabled,
-} from '../analysis/sounds';
+  getTargetPliesDepth,
+  type GradingSettings,
+} from '../analysis/gradingSettings';
+import { playMoveSound, preloadSounds } from '../analysis/sounds';
 import { StockfishManager } from '../engine/stockfish';
 import type { MoveClassification, PlyRecord, PositionAnalysis } from '../types';
 import { AccuracyPanel } from './AccuracyPanel';
 import { ChessBoard } from './ChessBoard';
+import { CoachChatPanel } from './CoachChatPanel';
 import { CommentaryCard } from './CommentaryCard';
 import { EvalBar } from './EvalBar';
 import { EvalGraph } from './EvalGraph';
+import { GameBrowserPanel } from './GameBrowserPanel';
+import { GradingHorizonControl } from './GradingHorizonControl';
 import { MoveList } from './MoveList';
 import { PlayerBar } from './PlayerBar';
+
+type AnalysisSidebarTab = 'moves' | 'lessons' | 'chat';
 
 interface GameAnalysisViewProps {
   initialGameId: string | null;
   aiModel: AiCoachModel;
   onChangeAiModel: (next: AiCoachModel) => void;
-}
-
-function getResultBadge(game: RecordedGame): { label: string; cls: string } {
-  if (game.result === '1/2-1/2') return { label: 'Draw', cls: 'result-pill-draw' };
-  if (game.result === '1-0') {
-    return game.playedAs === 'white'
-      ? { label: 'Won', cls: 'result-pill-win' }
-      : { label: 'Lost', cls: 'result-pill-loss' };
-  }
-  if (game.result === '0-1') {
-    return game.playedAs === 'black'
-      ? { label: 'Won', cls: 'result-pill-win' }
-      : { label: 'Lost', cls: 'result-pill-loss' };
-  }
-  return { label: game.result || '*', cls: 'result-pill-draw' };
+  gradingSettings: GradingSettings;
+  onChangeGradingSettings: (next: GradingSettings) => void;
+  soundEnabled: boolean;
+  onToggleSound: () => void;
 }
 
 export function GameAnalysisView({
   initialGameId,
   aiModel,
   onChangeAiModel,
+  gradingSettings,
+  onChangeGradingSettings,
+  soundEnabled,
+  onToggleSound,
 }: GameAnalysisViewProps) {
   const [games, setGames] = useState<RecordedGame[]>([]);
   const [loadingGames, setLoadingGames] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(initialGameId);
+  const [browserExpanded, setBrowserExpanded] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState<AnalysisSidebarTab>('moves');
 
   const [plies, setPlies] = useState<PlyRecord[]>([]);
   const [analyses, setAnalyses] = useState<Record<number, PositionAnalysis>>({});
@@ -92,6 +103,9 @@ export function GameAnalysisView({
   const [orientation, setOrientation] = useState<'white' | 'black'>('white');
   const [showBestMoveArrow, setShowBestMoveArrow] = useState(false);
   const [walkthrough, setWalkthrough] = useState<ActiveWalkthrough | null>(null);
+  const [storedGrades, setStoredGrades] = useState<Record<string, StoredGameGrade>>(() =>
+    loadStoredGameGrades(),
+  );
 
   const [importOpen, setImportOpen] = useState(false);
   const [lessonsOpen, setLessonsOpen] = useState(false);
@@ -107,15 +121,13 @@ export function GameAnalysisView({
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewError, setReviewError] = useState(false);
 
+  const targetDepthPlies = getTargetPliesDepth(gradingSettings);
+  const effectiveLookaheadMoves = gradingSettings.beginnerMode
+    ? gradingSettings.lookaheadMoves
+    : null;
+
   const engineRef = useRef<StockfishManager | null>(null);
-  const [soundEnabled, setSoundEnabledState] = useState(() => isSoundEnabled());
-  const toggleSound = useCallback(() => {
-    setSoundEnabledState((prev) => {
-      const next = !prev;
-      persistSoundEnabled(next);
-      return next;
-    });
-  }, []);
+  const initialDepthRef = useRef(targetDepthPlies);
   const prevSoundViewRef = useRef<{
     gameId: string | null;
     ply: number;
@@ -135,7 +147,7 @@ export function GameAnalysisView({
     const manager = new StockfishManager((nextAnalyses, nextAnalyzingPly) => {
       setAnalyses(nextAnalyses);
       setAnalyzingPly(nextAnalyzingPly);
-    });
+    }, initialDepthRef.current);
     engineRef.current = manager;
     return () => {
       manager.destroy();
@@ -143,20 +155,24 @@ export function GameAnalysisView({
     };
   }, []);
 
-  const refreshGames = useCallback(
-    async (preferId?: string | null) => {
-      setLoadingGames(true);
-      const list = await fetchRecordedGames();
-      setGames(list);
-      setLoadingGames(false);
-      setSelectedId((prev) => {
-        if (preferId && list.some((g) => g.id === preferId)) return preferId;
-        if (prev && list.some((g) => g.id === prev)) return prev;
-        return list[0]?.id ?? null;
-      });
-    },
-    [],
-  );
+  // Re-grade positions whenever lookahead horizon changes
+  useEffect(() => {
+    engineRef.current?.setTargetDepth(targetDepthPlies);
+    setGameReview(null);
+    setReviewError(false);
+  }, [targetDepthPlies]);
+
+  const refreshGames = useCallback(async (preferId?: string | null) => {
+    setLoadingGames(true);
+    const list = await fetchRecordedGames();
+    setGames(list);
+    setLoadingGames(false);
+    setSelectedId((prev) => {
+      if (preferId && list.some((g) => g.id === preferId)) return preferId;
+      if (prev && list.some((g) => g.id === prev)) return prev;
+      return list[0]?.id ?? null;
+    });
+  }, []);
 
   useEffect(() => {
     void refreshGames(initialGameId);
@@ -211,7 +227,7 @@ export function GameAnalysisView({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
       if (walkthrough) {
         if (e.key === 'ArrowLeft') {
@@ -326,27 +342,39 @@ export function GameAnalysisView({
   );
   const allAnalyzed = plies.length > 1 && finalizedCount === plies.length;
 
-  const { whiteAcc, blackAcc } = useMemo(() => {
-    let wSum = 0;
-    let wN = 0;
-    let bSum = 0;
-    let bN = 0;
-    for (let i = 1; i < plies.length; i++) {
-      const cls = classifications[plies[i].ply];
-      if (!cls) continue;
-      if (i % 2 === 1) {
-        wSum += cls.accuracy;
-        wN += 1;
-      } else {
-        bSum += cls.accuracy;
-        bN += 1;
-      }
-    }
-    return {
-      whiteAcc: wN > 0 ? wSum / wN : null,
-      blackAcc: bN > 0 ? bSum / bN : null,
-    };
-  }, [plies, classifications]);
+  const whiteGrade = useMemo(
+    () =>
+      computePlayerGameGrade({
+        plies,
+        classifications,
+        side: 'white',
+        targetDepthPlies,
+      }),
+    [plies, classifications, targetDepthPlies],
+  );
+  const blackGrade = useMemo(
+    () =>
+      computePlayerGameGrade({
+        plies,
+        classifications,
+        side: 'black',
+        targetDepthPlies,
+      }),
+    [plies, classifications, targetDepthPlies],
+  );
+
+  const userGrade =
+    selectedGame?.playedAs === 'black' ? blackGrade : whiteGrade;
+
+  // Save per-game Elo grade into localStorage once full analysis completes
+  useEffect(() => {
+    if (!allAnalyzed || !selectedGame || !userGrade || userGrade.moveCount < 2) return;
+    setStoredGrades((prev) => {
+      const curr = prev[selectedGame.id];
+      if (curr && curr.elo === userGrade.elo) return prev;
+      return saveStoredGameGrade(selectedGame.id, userGrade);
+    });
+  }, [allAnalyzed, selectedGame, userGrade]);
 
   const selectedCommentary = useMemo(() => {
     const targetPly = walkthrough ? walkthrough.targetPly : viewPly;
@@ -384,7 +412,6 @@ export function GameAnalysisView({
     setReviewLoading(true);
     setReviewError(false);
 
-    // Pick top turning points (blunders, mistakes, inaccuracies, plus notable best moves)
     const ranked: Array<{ score: number; moment: GameReviewKeyMoment }> = [];
     for (let i = 1; i < plies.length; i++) {
       const curr = plies[i];
@@ -405,23 +432,26 @@ export function GameAnalysisView({
       });
       const weight =
         cls.rating === 'blunder'
-          ? 100 + cls.winLoss
+          ? 120 + cls.winLoss
           : cls.rating === 'mistake'
-            ? 60 + cls.winLoss
+            ? 75 + cls.winLoss
             : cls.rating === 'inaccuracy'
-              ? 30 + cls.winLoss
+              ? 35 + cls.winLoss
               : cls.rating === 'best'
                 ? 5
                 : 1;
       ranked.push({
-        score: weight + (mover === selectedGame.playedAs ? 10 : 0),
+        score: weight + (mover === selectedGame.playedAs ? 35 : 0),
         moment: {
+          ply: curr.ply,
           moveNumber: Math.floor((i - 1) / 2) + 1,
           mover,
           san: curr.san ?? curr.uci ?? '',
           rating: cls.rating,
           evalBefore: formatEval(beforeA.eval),
           evalAfter: formatEval(afterA.eval),
+          beforeFen: before.fen,
+          playedUci: curr.uci ?? undefined,
           betterLineSan: comm?.betterLineSan ?? null,
           refutationLineSan: comm?.refutationLineSan ?? null,
         },
@@ -447,8 +477,10 @@ export function GameAnalysisView({
       black: selectedGame.black,
       result: selectedGame.result,
       playedAs: selectedGame.playedAs,
-      whiteAccuracy: whiteAcc,
-      blackAccuracy: blackAcc,
+      whiteAccuracy: whiteGrade?.accuracy ?? null,
+      blackAccuracy: blackGrade?.accuracy ?? null,
+      estimatedElo: userGrade?.elo ?? null,
+      lookaheadMoves: effectiveLookaheadMoves,
       keyMoments,
     });
 
@@ -458,9 +490,19 @@ export function GameAnalysisView({
     } else {
       setReviewError(true);
     }
-  }, [selectedGame, allAnalyzed, plies, analyses, classifications, aiModel, whiteAcc, blackAcc]);
+  }, [
+    selectedGame,
+    allAnalyzed,
+    plies,
+    analyses,
+    classifications,
+    aiModel,
+    whiteGrade?.accuracy,
+    blackGrade?.accuracy,
+    userGrade?.elo,
+    effectiveLookaheadMoves,
+  ]);
 
-  // Auto-generate DeepSeek full game review once Stockfish finishes all plies
   useEffect(() => {
     if (allAnalyzed && selectedGame && !gameReview && !reviewLoading && !reviewError) {
       void handleGenerateReview();
@@ -512,19 +554,49 @@ export function GameAnalysisView({
     }
   };
 
-  const handleDeleteCurrent = async () => {
-    if (!selectedGame) return;
-    await deleteRecordedGame(selectedGame.id);
-    await refreshGames(null);
+  const handleDeleteGameById = async (id: string) => {
+    await deleteRecordedGame(id);
+    await refreshGames(selectedId === id ? null : selectedId);
+  };
+
+  const jumpToLesson = (lesson: SpecificGameLesson) => {
+    if (lesson.ply && lesson.ply >= 1 && lesson.ply <= latestPly) {
+      handleSelectPly(lesson.ply);
+      return;
+    }
+    if (lesson.moveNumber && lesson.moveNumber >= 1) {
+      const playedSide = selectedGame?.playedAs ?? 'white';
+      const target =
+        playedSide === 'white'
+          ? (lesson.moveNumber - 1) * 2 + 1
+          : lesson.moveNumber * 2;
+      handleSelectPly(Math.max(1, Math.min(latestPly, target)));
+    }
   };
 
   const activeRecord = plies[viewPly];
-  const currentFen = activeRecord?.fen ?? 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+  const currentFen =
+    activeRecord?.fen ?? 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
   const activeAnalysis = analyses[viewPly];
   const readyBestMove =
-    activeAnalysis && (activeAnalysis.final || activeAnalysis.depth >= 14)
+    activeAnalysis &&
+    (activeAnalysis.final || activeAnalysis.depth >= Math.min(14, targetDepthPlies))
       ? activeAnalysis.bestMove
       : null;
+
+  const chatBestMoveSan = useMemo(
+    () => (readyBestMove ? uciMoveToSan(currentFen, readyBestMove) : null),
+    [currentFen, readyBestMove],
+  );
+  const chatBestLineSan = useMemo(
+    () =>
+      uciPvToSan(
+        currentFen,
+        activeAnalysis?.pv,
+        Math.max(2, Math.min(6, targetDepthPlies)),
+      ),
+    [currentFen, activeAnalysis?.pv, targetDepthPlies],
+  );
 
   const baseShapes = selectedCommentary
     ? viewPly === selectedCommentary.ply - 1
@@ -559,14 +631,66 @@ export function GameAnalysisView({
     rating: selectedGame?.blackRating,
   };
 
+  const renderLessonCard = (
+    lesson: SpecificGameLesson,
+    rank: 'main' | 2 | 3,
+  ) => {
+    const isMain = rank === 'main';
+    const hasMoveJump = Boolean(lesson.ply || lesson.moveNumber);
+    return (
+      <div
+        key={`${rank}-${lesson.title}`}
+        className={`specific-lesson-card ${
+          isMain ? 'specific-lesson-main' : 'specific-lesson-secondary'
+        }`}
+      >
+        <div className="specific-lesson-top">
+          <span className={`specific-lesson-tag ${isMain ? 'tag-main' : 'tag-sec'}`}>
+            {isMain ? '★ #1 Main Lesson to Focus On' : `Lesson #${rank}`}
+          </span>
+          {hasMoveJump && (
+            <button
+              type="button"
+              className="lesson-jump-btn"
+              onClick={() => jumpToLesson(lesson)}
+            >
+              <span>
+                Move {lesson.moveNumber ?? Math.ceil((lesson.ply ?? 1) / 2)}
+              </span>
+              <ArrowRight size={12} />
+            </button>
+          )}
+        </div>
+
+        <h4 className="specific-lesson-title">{lesson.title}</h4>
+
+        <div className="specific-lesson-block">
+          <span className="specific-lesson-sublabel">In your game:</span>
+          <p>{lesson.whatHappened}</p>
+        </div>
+
+        <div className="specific-lesson-rule-box">
+          <span className="specific-lesson-sublabel">
+            <Target size={12} />
+            <span>Exact rule &amp; how it works:</span>
+          </span>
+          <p>{lesson.specificRule}</p>
+        </div>
+      </div>
+    );
+  };
+
+  const lessonCountReady =
+    (gameReview?.mainLesson ? 1 : 0) + (gameReview?.secondaryLessons.length ?? 0);
+
   return (
     <div className="analysis-shell">
-      {/* Top Recorded Games Bar */}
+      {/* Top Library & Categorized Browser Bar */}
       <section className="analysis-library-bar">
         <div className="analysis-library-header">
           <div className="analysis-library-title">
             <History size={17} />
-            <span>Recorded & Imported Games</span>
+            <span>Game Review &amp; Library</span>
             <span className="analysis-count-pill">{games.length}</span>
           </div>
 
@@ -594,41 +718,33 @@ export function GameAnalysisView({
               onClick={() => setLessonsOpen((v) => !v)}
             >
               <BookOpen size={14} />
-              <span>Slowrun Lessons ({COACH_LESSONS.length})</span>
+              <span>Reference Guide ({COACH_LESSONS.length})</span>
             </button>
             <button
               type="button"
               className={`btn btn-ghost btn-sm ${soundEnabled ? 'btn-active' : ''}`}
-              onClick={toggleSound}
+              onClick={onToggleSound}
               title={soundEnabled ? 'Mute board sounds' : 'Unmute board sounds'}
             >
               {soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
               <span>{soundEnabled ? 'Sound' : 'Muted'}</span>
             </button>
-            {selectedGame && (
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => void handleDeleteCurrent()}
-                title="Delete selected game"
-              >
-                <Trash2 size={14} />
-              </button>
-            )}
           </div>
         </div>
 
         {importOpen && (
           <div className="analysis-import-drawer">
             <form className="import-chesscom-form" onSubmit={handleImportChessCom}>
-              <label className="import-label">Import recent games from Chess.com username:</label>
+              <label className="import-label">
+                Import recent games from Chess.com username:
+              </label>
               <div className="import-inline-row">
                 <input
                   type="text"
                   className="url-input"
                   value={chesscomUser}
                   onChange={(e) => setChesscomUser(e.target.value)}
-                  placeholder="Chess.com username (e.g. Hikaru)"
+                  placeholder="Chess.com username (e.g. FaresFilms)"
                 />
                 <button type="submit" className="btn btn-primary btn-sm" disabled={importing}>
                   <Download size={14} />
@@ -662,12 +778,12 @@ export function GameAnalysisView({
                 rows={3}
                 value={pgnInput}
                 onChange={(e) => setPgnInput(e.target.value)}
-                placeholder="Paste PGN moves here (e.g. 1. e4 e5 2. Nf3 Nc6...)"
+                placeholder="1. e4 e5 2. Nf3 Nc6 ..."
               />
               <div className="import-inline-row">
                 <button type="submit" className="btn btn-primary btn-sm" disabled={importing}>
                   <FileText size={14} />
-                  <span>Analyze PGN</span>
+                  <span>Save &amp; Analyze PGN</span>
                 </button>
                 {importStatus && <span className="import-status-msg">{importStatus}</span>}
               </div>
@@ -677,12 +793,11 @@ export function GameAnalysisView({
 
         {lessonsOpen && (
           <div className="lessons-drawer">
-            <div className="lessons-drawer-top">
+            <div className="lessons-drawer-header">
               <div>
-                <strong>GothamChess Slowrun Coach Knowledge Base</strong>
+                <strong>GothamChess Slowrun Reference Principles</strong>
                 <p className="lessons-drawer-sub">
-                  DeepSeek automatically recalls these 10 core lessons during move commentary and
-                  full-game reviews.
+                  Foundational principles DeepSeek also checks while reviewing your games:
                 </p>
               </div>
               <div className="lessons-source-links">
@@ -718,42 +833,18 @@ export function GameAnalysisView({
           </div>
         )}
 
-        {games.length === 0 ? (
-          <div className="analysis-empty-library">
-            No recorded games yet. Play a game on Chess.com with the Chrome extension installed
-            (it saves automatically when the game ends), or click{' '}
-            <strong>Import PGN / Chess.com</strong> above!
-          </div>
-        ) : (
-          <div className="recorded-games-strip">
-            {games.map((g) => {
-              const badge = getResultBadge(g);
-              const active = g.id === selectedId;
-              return (
-                <button
-                  key={g.id}
-                  type="button"
-                  className={`recorded-game-chip ${active ? 'recorded-game-active' : ''}`}
-                  onClick={() => setSelectedId(g.id)}
-                >
-                  <div className="recorded-chip-top">
-                    <span className={`result-pill ${badge.cls}`}>{badge.label}</span>
-                    <span className="recorded-chip-source">
-                      {g.source === 'chess.com' ? 'Chess.com' : 'PGN'}
-                    </span>
-                    <span className="recorded-chip-time">{formatRelativeDate(g.recordedAt)}</span>
-                  </div>
-                  <div className="recorded-chip-players">
-                    {g.white} vs {g.black}
-                  </div>
-                  <div className="recorded-chip-meta">
-                    Played {g.playedAs} • {g.moveCount} moves
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
+        <GameBrowserPanel
+          games={games}
+          selectedId={selectedId}
+          storedGrades={storedGrades}
+          expanded={browserExpanded || !selectedGame}
+          onToggleExpanded={() => setBrowserExpanded((v) => !v)}
+          onSelectGame={(id, closeDrawer) => {
+            setSelectedId(id);
+            if (closeDrawer) setBrowserExpanded(false);
+          }}
+          onDeleteGame={(id) => void handleDeleteGameById(id)}
+        />
       </section>
 
       {selectedGame && (
@@ -784,7 +875,8 @@ export function GameAnalysisView({
             {plies.length > 1 && !allAnalyzed && (
               <div className="analysis-progress-bar">
                 <div className="analysis-progress-text">
-                  Stockfish analyzing game: {finalizedCount} / {plies.length} positions...
+                  Grading game ({gradingSettings.beginnerMode ? `${gradingSettings.lookaheadMoves} moves ahead` : 'Full d18'}):{' '}
+                  {finalizedCount} / {plies.length} positions...
                 </div>
                 <div className="analysis-progress-track">
                   <div
@@ -845,11 +937,14 @@ export function GameAnalysisView({
           </section>
 
           <aside className="sidebar-column">
-            <div className="practice-box">
-              <div className="practice-elo-row">
-                <span className="practice-elo-label">
-                  AI Coach: <strong>DeepSeek {AI_MODEL_LABELS[aiModel]}</strong>
-                </span>
+            {/* Compact Grading & Board Settings Box */}
+            <div className="panel-card">
+              <GradingHorizonControl
+                settings={gradingSettings}
+                onChange={onChangeGradingSettings}
+              />
+
+              <div className="analysis-settings-bar">
                 <div className="practice-side-toggle">
                   <button
                     type="button"
@@ -872,166 +967,233 @@ export function GameAnalysisView({
                     V4 Pro
                   </button>
                 </div>
-              </div>
 
-              <div className="analysis-toolbar-row">
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() =>
-                    setOrientation((o) => (o === 'white' ? 'black' : 'white'))
-                  }
-                >
-                  <ArrowLeftRight size={14} />
-                  <span>Flip Board</span>
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-secondary btn-sm ${showBestMoveArrow ? 'btn-active' : ''}`}
-                  onClick={() => setShowBestMoveArrow((v) => !v)}
-                >
-                  {showBestMoveArrow ? <Eye size={14} /> : <EyeOff size={14} />}
-                  <span>Best Move Arrow</span>
-                </button>
-                {selectedGame.sourceUrl && (
-                  <a
-                    href={selectedGame.sourceUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="btn btn-ghost btn-sm"
-                  >
-                    <ExternalLink size={14} />
-                    <span>Chess.com</span>
-                  </a>
-                )}
-              </div>
-
-              {selectedCommentary ? (
-                <CommentaryCard
-                  commentary={selectedCommentary}
-                  aiModel={aiModel}
-                  walkthrough={walkthrough}
-                  onStartWalkthrough={(kind, steps: WalkthroughStep[]) => {
-                    setWalkthrough({
-                      kind,
-                      targetPly: selectedCommentary.ply,
-                      stepIndex: 0,
-                      steps,
-                    });
-                  }}
-                  onStepWalkthrough={(stepIndex) => {
-                    setWalkthrough((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            stepIndex: Math.max(
-                              0,
-                              Math.min(prev.steps.length - 1, stepIndex),
-                            ),
-                          }
-                        : null,
-                    );
-                  }}
-                  onExitWalkthrough={() => setWalkthrough(null)}
-                />
-              ) : (
-                <div className="analysis-move-placeholder">
-                  {viewPly === 0
-                    ? 'Click any move below (or press →) to inspect DeepSeek’s analysis and play out variations on the board.'
-                    : 'Waiting for Stockfish to finish analyzing this move...'}
-                </div>
-              )}
-            </div>
-
-            {/* DeepSeek Full Game Review Card */}
-            <section className="game-review-card">
-              <div className="game-review-header">
-                <span className="game-review-title">
-                  <Sparkles size={15} />
-                  <span>Full Game AI Review</span>
-                </span>
-                {allAnalyzed && (
+                <div className="analysis-quick-btns">
                   <button
                     type="button"
-                    className="coach-hint-reveal-btn"
-                    disabled={reviewLoading}
-                    onClick={() => void handleGenerateReview()}
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      setOrientation((o) => (o === 'white' ? 'black' : 'white'))
+                    }
+                    title="Flip board"
                   >
-                    {reviewLoading ? 'Reviewing...' : gameReview ? 'Regenerate' : 'Generate'}
+                    <ArrowLeftRight size={14} />
+                    <span>Flip</span>
                   </button>
-                )}
-              </div>
-
-              {!allAnalyzed ? (
-                <p className="game-review-muted">
-                  DeepSeek will summarize the full game and recall Slowrun lessons as soon as
-                  Stockfish finishes analyzing all positions ({finalizedCount}/{plies.length}).
-                </p>
-              ) : reviewLoading ? (
-                <p className="game-review-muted">
-                  DeepSeek {AI_MODEL_LABELS[aiModel]} is reviewing all turning points and lessons...
-                </p>
-              ) : gameReview ? (
-                <div className="game-review-body">
-                  <p className="game-review-summary">{gameReview.summary}</p>
-
-                  {gameReview.turningPoints.length > 0 && (
-                    <div className="game-review-section">
-                      <strong>Key Turning Points</strong>
-                      <ul className="game-review-list">
-                        {gameReview.turningPoints.map((pt, i) => (
-                          <li key={i}>{pt}</li>
-                        ))}
-                      </ul>
-                    </div>
+                  <button
+                    type="button"
+                    className={`btn btn-secondary btn-sm ${showBestMoveArrow ? 'btn-active' : ''}`}
+                    onClick={() => setShowBestMoveArrow((v) => !v)}
+                    title="Show Stockfish best move arrow"
+                  >
+                    {showBestMoveArrow ? <Eye size={14} /> : <EyeOff size={14} />}
+                    <span>Best</span>
+                  </button>
+                  {selectedGame.sourceUrl && (
+                    <a
+                      href={selectedGame.sourceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-ghost btn-sm"
+                      title="Open original game on Chess.com"
+                    >
+                      <ExternalLink size={14} />
+                    </a>
                   )}
-
-                  {gameReview.lessonsApplied.length > 0 && (
-                    <div className="game-review-section">
-                      <strong>Slowrun Lessons Applied</strong>
-                      <div className="review-lessons-list">
-                        {gameReview.lessonsApplied.map((l) => (
-                          <div key={l.id} className="review-lesson-item">
-                            <a
-                              href={l.sourceUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="review-lesson-link"
-                            >
-                              Lesson #{l.number}: {l.title} <ExternalLink size={11} />
-                            </a>
-                            <p>{l.takeaway}</p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => void handleDeleteGameById(selectedGame.id)}
+                    title="Delete this game"
+                  >
+                    <Trash2 size={14} />
+                  </button>
                 </div>
-              ) : reviewError ? (
-                <p className="commentary-error">Could not generate game review right now.</p>
-              ) : null}
-            </section>
+              </div>
+            </div>
 
+            {/* Game Elo & Accuracy Summary */}
             <AccuracyPanel
               plies={plies}
               classifications={classifications}
               whiteName={whitePlayer.name}
               blackName={blackPlayer.name}
+              highlightSide={selectedGame.playedAs}
+              targetDepthPlies={targetDepthPlies}
             />
 
-            <MoveList
-              plies={plies}
-              classifications={classifications}
-              viewPly={viewPly}
-              followingLive={false}
-              onSelectPly={handleSelectPly}
-            />
+            {/* Organized 3-Tab Coaching Workspace */}
+            <div className="workspace-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sidebarTab === 'moves'}
+                className={`workspace-tab ${sidebarTab === 'moves' ? 'workspace-tab-active' : ''}`}
+                onClick={() => setSidebarTab('moves')}
+              >
+                <MessageSquareText size={14} />
+                <span>Move Coach</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sidebarTab === 'lessons'}
+                className={`workspace-tab ${sidebarTab === 'lessons' ? 'workspace-tab-active' : ''}`}
+                onClick={() => setSidebarTab('lessons')}
+              >
+                <GraduationCap size={14} />
+                <span>Key Lessons</span>
+                {lessonCountReady > 0 && (
+                  <span className="workspace-tab-badge">{lessonCountReady}</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sidebarTab === 'chat'}
+                className={`workspace-tab ${sidebarTab === 'chat' ? 'workspace-tab-active' : ''}`}
+                onClick={() => setSidebarTab('chat')}
+              >
+                <MessageCircle size={14} />
+                <span>Ask Coach</span>
+              </button>
+            </div>
+
+            {sidebarTab === 'moves' && (
+              <div className="workspace-tab-panel">
+                {selectedCommentary ? (
+                  <CommentaryCard
+                    commentary={selectedCommentary}
+                    aiModel={aiModel}
+                    lookaheadMoves={effectiveLookaheadMoves}
+                    walkthrough={walkthrough}
+                    onStartWalkthrough={(kind, steps: WalkthroughStep[]) => {
+                      setWalkthrough({
+                        kind,
+                        targetPly: selectedCommentary.ply,
+                        stepIndex: 0,
+                        steps,
+                      });
+                    }}
+                    onStepWalkthrough={(stepIndex) => {
+                      setWalkthrough((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              stepIndex: Math.max(
+                                0,
+                                Math.min(prev.steps.length - 1, stepIndex),
+                              ),
+                            }
+                          : null,
+                      );
+                    }}
+                    onExitWalkthrough={() => setWalkthrough(null)}
+                  />
+                ) : (
+                  <div className="analysis-move-placeholder">
+                    {viewPly === 0
+                      ? 'Click any move below (or press →) to inspect DeepSeek’s move coaching and step through variations on the board.'
+                      : 'Analyzing this position...'}
+                  </div>
+                )}
+
+                <MoveList
+                  plies={plies}
+                  classifications={classifications}
+                  viewPly={viewPly}
+                  followingLive={false}
+                  onSelectPly={handleSelectPly}
+                />
+              </div>
+            )}
+
+            {sidebarTab === 'lessons' && (
+              <section className="game-review-card">
+                <div className="game-review-header">
+                  <span className="game-review-title">
+                    <Sparkles size={15} />
+                    <span>1 Main Lesson + 2 Secondary Lessons</span>
+                  </span>
+                  {allAnalyzed && (
+                    <button
+                      type="button"
+                      className="coach-hint-reveal-btn"
+                      disabled={reviewLoading}
+                      onClick={() => void handleGenerateReview()}
+                    >
+                      {reviewLoading ? 'Analyzing...' : gameReview ? 'Regenerate' : 'Generate'}
+                    </button>
+                  )}
+                </div>
+
+                {!allAnalyzed ? (
+                  <p className="game-review-muted">
+                    Finishing board evaluation ({finalizedCount}/{plies.length}) before DeepSeek
+                    extracts your 3 specific lessons from this game...
+                  </p>
+                ) : reviewLoading ? (
+                  <p className="game-review-muted">
+                    DeepSeek {AI_MODEL_LABELS[aiModel]} is extracting your #1 main lesson and 2
+                    secondary lessons from your moves...
+                  </p>
+                ) : gameReview ? (
+                  <div className="game-review-body">
+                    <p className="game-review-summary">{gameReview.summary}</p>
+
+                    {gameReview.mainLesson &&
+                      renderLessonCard(gameReview.mainLesson, 'main')}
+
+                    {gameReview.secondaryLessons.map((sec, idx) =>
+                      renderLessonCard(sec, (idx + 2) as 2 | 3),
+                    )}
+
+                    {gameReview.turningPoints.length > 0 && (
+                      <div className="game-review-section">
+                        <strong>Key Turning Points</strong>
+                        <ul className="game-review-list">
+                          {gameReview.turningPoints.map((pt, i) => (
+                            <li key={i}>{pt}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                ) : reviewError ? (
+                  <p className="commentary-error">
+                    Could not generate lessons right now. Click Generate to retry.
+                  </p>
+                ) : null}
+              </section>
+            )}
+
+            {sidebarTab === 'chat' && (
+              <CoachChatPanel
+                gameKey={`analyze-${selectedGame.id}`}
+                aiModel={aiModel}
+                fen={boardDisplay.fen}
+                ply={viewPly}
+                plies={plies}
+                playedAs={selectedGame.playedAs}
+                evalText={formatEval(activeAnalysis?.eval)}
+                bestMoveSan={chatBestMoveSan}
+                bestLineSan={chatBestLineSan}
+                lookaheadMoves={effectiveLookaheadMoves}
+                onSelectPly={handleSelectPly}
+              />
+            )}
 
             <div className="engine-strip">
               <span>
                 {analyzingPly !== null
-                  ? `Stockfish analyzing ply ${analyzingPly}...`
-                  : `Analyzed all ${plies.length} positions`}
+                  ? `Stockfish grading ply ${analyzingPly}...`
+                  : `Graded all ${plies.length} positions (${
+                      gradingSettings.beginnerMode
+                        ? `${gradingSettings.lookaheadMoves}m beginner horizon`
+                        : 'Full d18'
+                    })`}
               </span>
               <span className="engine-eval-chip">
                 {formatEval(activeAnalysis?.eval)}
