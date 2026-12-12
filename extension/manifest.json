@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ChessComms — Chess.com Game Recorder",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Automatically records your finished Chess.com games and sends them to ChessComms for Stockfish + DeepSeek AI coaching.",
   "browser_specific_settings": {
     "gecko": {
