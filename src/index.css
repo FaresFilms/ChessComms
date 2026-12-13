@@ -3425,3 +3425,9 @@ button.coach-msg-ply-chip:hover {
     justify-content: center;
   }
 }
+
+.walkthrough-chip-crux {
+  border-color: rgba(245, 158, 11, 0.7) !important;
+  color: #fde68a !important;
+  background: rgba(245, 158, 11, 0.16) !important;
+}

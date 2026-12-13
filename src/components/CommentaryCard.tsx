@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Eye,
   Play,
+  Plus,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -23,6 +24,10 @@ import type {
   MoveCommentary,
   WalkthroughStep,
 } from '../analysis/commentary';
+import {
+  expandBranchToCrux,
+  extendWalkthroughSteps,
+} from '../engine/branchExpander';
 
 interface CommentaryCardProps {
   commentary: MoveCommentary;
@@ -33,6 +38,7 @@ interface CommentaryCardProps {
     kind: 'better' | 'punishment',
     steps: WalkthroughStep[],
   ) => void;
+  onUpdateWalkthroughSteps?: (steps: WalkthroughStep[]) => void;
   onStepWalkthrough: (stepIndex: number) => void;
   onExitWalkthrough: () => void;
 }
@@ -43,6 +49,7 @@ export function CommentaryCard({
   lookaheadMoves = null,
   walkthrough,
   onStartWalkthrough,
+  onUpdateWalkthroughSteps,
   onStepWalkthrough,
   onExitWalkthrough,
 }: CommentaryCardProps) {
@@ -50,6 +57,8 @@ export function CommentaryCard({
   const cacheKey = getCommentaryCacheKey(commentary, aiModel, lookaheadMoves);
   const latestCommentaryRef = useRef(commentary);
   latestCommentaryRef.current = commentary;
+  const expandSeqRef = useRef(0);
+  const [extendingLine, setExtendingLine] = useState(false);
 
   const [retryCount, setRetryCount] = useState(0);
   const [aiState, setAiState] = useState<{
@@ -102,6 +111,66 @@ export function CommentaryCard({
   const hasBetterWalkthrough =
     commentary.rating !== 'best' && commentary.betterWalkthrough.length > 1;
   const isWalkthroughActive = walkthrough?.targetPly === commentary.ply;
+
+  const getBeneficiary = (kind: 'better' | 'punishment'): 'white' | 'black' => {
+    if (kind === 'better') return commentary.mover;
+    return commentary.mover === 'white' ? 'black' : 'white';
+  };
+
+  const launchWalkthrough = (
+    kind: 'better' | 'punishment',
+    initialSteps: WalkthroughStep[],
+  ) => {
+    onStartWalkthrough(kind, initialSteps);
+    if (!onUpdateWalkthroughSteps || initialSteps.length < 2) return;
+
+    const seq = ++expandSeqRef.current;
+    setExtendingLine(true);
+    void expandBranchToCrux(initialSteps, getBeneficiary(kind))
+      .then((expanded) => {
+        if (expandSeqRef.current !== seq) return;
+        if (expanded.length > initialSteps.length) {
+          onUpdateWalkthroughSteps(expanded);
+        }
+      })
+      .finally(() => {
+        if (expandSeqRef.current === seq) {
+          setExtendingLine(false);
+        }
+      });
+  };
+
+  const handleExtendActive = () => {
+    if (!walkthrough || !onUpdateWalkthroughSteps || extendingLine) return;
+    const seq = ++expandSeqRef.current;
+    setExtendingLine(true);
+    void extendWalkthroughSteps(
+      walkthrough.steps,
+      getBeneficiary(walkthrough.kind),
+      6,
+    )
+      .then((extended) => {
+        if (expandSeqRef.current !== seq) return;
+        if (extended.length > walkthrough.steps.length) {
+          onUpdateWalkthroughSteps(extended);
+        }
+      })
+      .finally(() => {
+        if (expandSeqRef.current === seq) {
+          setExtendingLine(false);
+        }
+      });
+  };
+
+  const lastWalkthroughSan =
+    walkthrough && walkthrough.steps.length > 0
+      ? walkthrough.steps[walkthrough.steps.length - 1]?.san ?? ''
+      : '';
+  const canExtendFurther =
+    Boolean(onUpdateWalkthroughSteps) &&
+    Boolean(walkthrough) &&
+    walkthrough!.steps.length < 24 &&
+    !lastWalkthroughSan.endsWith('#');
 
   return (
     <div
@@ -219,10 +288,13 @@ export function CommentaryCard({
                 type="button"
                 className={`walkthrough-chip ${
                   walkthrough.stepIndex === idx ? 'walkthrough-chip-active' : ''
-                }`}
+                } ${step.isCrux ? 'walkthrough-chip-crux' : ''}`}
                 onClick={() => onStepWalkthrough(idx)}
+                title={step.isCrux ? 'Crux / key payoff of this branch' : undefined}
               >
-                {idx === 0 ? 'Start' : `${idx}. ${step.san}`}
+                {idx === 0
+                  ? 'Start'
+                  : `${idx}. ${step.san}${step.isCrux ? ' ★' : ''}`}
               </button>
             ))}
           </div>
@@ -247,12 +319,25 @@ export function CommentaryCard({
               <ChevronRight size={14} />
             </button>
 
+            {canExtendFurther && (
+              <button
+                type="button"
+                className="walkthrough-nav-btn"
+                disabled={extendingLine}
+                onClick={handleExtendActive}
+                title="Extend this variation by more moves"
+              >
+                <Plus size={13} />
+                <span>{extendingLine ? 'Extending...' : 'More Moves'}</span>
+              </button>
+            )}
+
             {walkthrough.kind === 'punishment' && hasBetterWalkthrough && (
               <button
                 type="button"
                 className="walkthrough-switch-btn"
                 onClick={() =>
-                  onStartWalkthrough('better', commentary.betterWalkthrough)
+                  launchWalkthrough('better', commentary.betterWalkthrough)
                 }
               >
                 <ArrowLeftRight size={12} />
@@ -265,7 +350,7 @@ export function CommentaryCard({
                 type="button"
                 className="walkthrough-switch-btn"
                 onClick={() =>
-                  onStartWalkthrough('punishment', commentary.punishmentWalkthrough)
+                  launchWalkthrough('punishment', commentary.punishmentWalkthrough)
                 }
               >
                 <ArrowLeftRight size={12} />
@@ -282,7 +367,7 @@ export function CommentaryCard({
                 type="button"
                 className="commentary-inspect-btn commentary-btn-punishment"
                 onClick={() =>
-                  onStartWalkthrough('punishment', commentary.punishmentWalkthrough)
+                  launchWalkthrough('punishment', commentary.punishmentWalkthrough)
                 }
               >
                 <Play size={13} />
@@ -294,7 +379,7 @@ export function CommentaryCard({
                 type="button"
                 className="commentary-inspect-btn commentary-btn-better"
                 onClick={() =>
-                  onStartWalkthrough('better', commentary.betterWalkthrough)
+                  launchWalkthrough('better', commentary.betterWalkthrough)
                 }
               >
                 <Eye size={13} />

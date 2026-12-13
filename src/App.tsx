@@ -2017,6 +2017,13 @@ export function App() {
                           steps,
                         });
                       }}
+                      onUpdateWalkthroughSteps={(steps: WalkthroughStep[]) => {
+                        setWalkthrough((prev) =>
+                          prev && prev.targetPly === activeCommentary.ply
+                            ? { ...prev, steps }
+                            : prev,
+                        );
+                      }}
                       onStepWalkthrough={(stepIndex) => {
                         setWalkthrough((prev) =>
                           prev

@@ -373,12 +373,11 @@ export class StockfishManager {
     this.activeEval = evalScore;
     this.activeDepth = depth;
     if (pvSectionMatch) {
-      const maxPvLen = Math.max(2, Math.min(8, this.targetDepth));
       const moves = pvSectionMatch[1]
         .trim()
         .split(/\s+/)
         .filter((m) => /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(m))
-        .slice(0, maxPvLen);
+        .slice(0, 16);
       if (moves.length > 0) {
         this.activePv = moves;
         this.activeBestMove = moves[0];

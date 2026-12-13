@@ -15,6 +15,7 @@ export interface WalkthroughStep {
   uci: string | null;
   san: string | null;
   mover: 'white' | 'black' | null;
+  isCrux?: boolean;
 }
 
 export interface ActiveWalkthrough {
@@ -163,9 +164,11 @@ interface PvMoveStep {
   to: string;
   captured?: string;
   capturedChar?: string;
+  promotion?: string;
   givesCheck: boolean;
   givesMate: boolean;
   isCastle: boolean;
+  beneficiaryMatDelta: number;
 }
 
 interface PvSummary {
@@ -177,15 +180,188 @@ interface PvSummary {
   endsInMateForSideToMoveStart: boolean;
 }
 
+const MAX_DYNAMIC_BRANCH_PLIES = 14;
+const QUIET_BRANCH_DEFAULT_PLIES = 6;
+
+/**
+ * Dynamically chooses where a tactical or positional branch reaches its "crux"
+ * (checkmate, promotion, material payoff + recapture settlement, or end of forcing sequence),
+ * instead of chopping blindly at a fixed 5 plies.
+ */
+export function selectDynamicCruxLength(
+  steps: PvMoveStep[],
+  maxPlies = MAX_DYNAMIC_BRANCH_PLIES,
+): { length: number; cruxIndex: number | null } {
+  const limit = Math.min(steps.length, maxPlies);
+  if (limit === 0) return { length: 0, cruxIndex: null };
+
+  // 1. If checkmate occurs in the line, always play all the way to checkmate.
+  for (let i = 0; i < limit; i++) {
+    if (steps[i].givesMate) {
+      return { length: i + 1, cruxIndex: i };
+    }
+  }
+
+  let peakMat = 0;
+  let peakMatIdx = -1;
+  let lastPromoIdx = -1;
+  let lastForcingIdx = -1;
+  let quietStreak = 0;
+  let sawAnyTactic = false;
+
+  for (let i = 0; i < limit; i++) {
+    const s = steps[i];
+    const isTactical = Boolean(s.captured || s.promotion || s.givesCheck);
+
+    if (s.beneficiaryMatDelta > peakMat) {
+      peakMat = s.beneficiaryMatDelta;
+      peakMatIdx = i;
+    }
+    if (s.promotion) {
+      lastPromoIdx = i;
+    }
+
+    if (isTactical) {
+      sawAnyTactic = true;
+      lastForcingIdx = i;
+      quietStreak = 0;
+    } else if (sawAnyTactic) {
+      quietStreak += 1;
+      // Allow up to 2 quiet bridge/setup moves (e.g., king evasion + quiet fork setup)
+      // before considering the forcing sequence settled, unless a later move wins material.
+      if (quietStreak >= 3 && peakMat >= 1) {
+        // Check if any later move in the PV still improves peak material or promotes
+        let laterPayoff = false;
+        for (let j = i + 1; j < limit; j++) {
+          if (steps[j].beneficiaryMatDelta > peakMat || steps[j].promotion || steps[j].givesMate) {
+            laterPayoff = true;
+            break;
+          }
+        }
+        if (!laterPayoff) break;
+      }
+    }
+  }
+
+  if (!sawAnyTactic && peakMat <= 0) {
+    // Purely positional branch: show up to 6 plies (3 full moves) so the plan is clear
+    return { length: Math.min(limit, QUIET_BRANCH_DEFAULT_PLIES), cruxIndex: null };
+  }
+
+  let endIdx = Math.max(peakMatIdx, lastPromoIdx, lastForcingIdx);
+  if (endIdx < 0) {
+    return { length: Math.min(limit, QUIET_BRANCH_DEFAULT_PLIES), cruxIndex: null };
+  }
+
+  // Never stop mid-exchange or while the opponent is still in check:
+  // if the very next ply is an immediate recapture on the same square or a check response, include it.
+  while (endIdx + 1 < limit) {
+    const curr = steps[endIdx];
+    const next = steps[endIdx + 1];
+    const isImmediateRecapture = Boolean(next.captured && next.to === curr.to);
+    const isCheckResponse = curr.givesCheck;
+    if (isImmediateRecapture || isCheckResponse) {
+      endIdx += 1;
+    } else {
+      break;
+    }
+  }
+
+  // Ensure at least 3 plies when available so the move + reply + follow-up context is clear
+  const finalLen = Math.max(Math.min(limit, 3), Math.min(limit, endIdx + 1));
+  const cruxIndex =
+    peakMatIdx >= 0 && peakMatIdx < finalLen
+      ? peakMatIdx
+      : lastPromoIdx >= 0 && lastPromoIdx < finalLen
+        ? lastPromoIdx
+        : lastForcingIdx >= 0 && lastForcingIdx < finalLen
+          ? lastForcingIdx
+          : null;
+
+  return { length: finalLen, cruxIndex };
+}
+
+export function buildWalkthroughFromUcis(
+  startFen: string,
+  uciMoves: string[],
+  beneficiary: 'white' | 'black',
+  options?: {
+    maxPlies?: number;
+    useDynamicCrux?: boolean;
+  },
+): WalkthroughStep[] {
+  const maxPlies = options?.maxPlies ?? MAX_DYNAMIC_BRANCH_PLIES;
+  const useDynamicCrux = options?.useDynamicCrux ?? true;
+  const allSteps: PvMoveStep[] = [];
+  const allWalkthrough: WalkthroughStep[] = [
+    { fen: startFen, uci: null, san: null, mover: null },
+  ];
+
+  try {
+    const chess = new Chess(startFen);
+    const startBenMat = getMaterialDiff(chess, beneficiary);
+    const limit = Math.min(uciMoves.length, maxPlies);
+
+    for (let i = 0; i < limit; i++) {
+      const uci = uciMoves[i];
+      if (!uci || uci.length < 4) break;
+      const move = chess.move({
+        from: uci.slice(0, 2),
+        to: uci.slice(2, 4),
+        promotion: uci.length > 4 ? uci[4] : undefined,
+      });
+      if (!move) break;
+
+      const benMatNow = getMaterialDiff(chess, beneficiary);
+      allSteps.push({
+        san: move.san,
+        uci,
+        color: move.color,
+        piece: PIECE_NAMES[move.piece] ?? 'piece',
+        pieceChar: move.piece,
+        from: move.from,
+        to: move.to,
+        captured: move.captured ? PIECE_NAMES[move.captured] : undefined,
+        capturedChar: move.captured,
+        promotion: move.promotion,
+        givesCheck: chess.inCheck(),
+        givesMate: chess.isCheckmate(),
+        isCastle: move.flags.includes('k') || move.flags.includes('q'),
+        beneficiaryMatDelta: benMatNow - startBenMat,
+      });
+      allWalkthrough.push({
+        fen: chess.fen(),
+        uci,
+        san: move.san,
+        mover: move.color === 'w' ? 'white' : 'black',
+      });
+      if (chess.isCheckmate()) break;
+    }
+
+    if (!useDynamicCrux) {
+      return allWalkthrough;
+    }
+
+    const { length, cruxIndex } = selectDynamicCruxLength(allSteps, maxPlies);
+    const trimmed = allWalkthrough.slice(0, length + 1);
+    if (cruxIndex !== null && trimmed[cruxIndex + 1]) {
+      trimmed[cruxIndex + 1] = { ...trimmed[cruxIndex + 1], isCrux: true };
+    }
+    return trimmed;
+  } catch {
+    return allWalkthrough;
+  }
+}
+
 function simulatePv(
   fen: string,
   pv: string[],
   perspective: 'white' | 'black',
-  maxPlies = 5,
+  beneficiary: 'white' | 'black' = perspective,
+  maxPlies = MAX_DYNAMIC_BRANCH_PLIES,
 ): PvSummary {
-  const sans: string[] = [];
-  const steps: PvMoveStep[] = [];
-  const walkthroughSteps: WalkthroughStep[] = [
+  const allSteps: PvMoveStep[] = [];
+  const allWalkthrough: WalkthroughStep[] = [
     { fen, uci: null, san: null, mover: null },
   ];
   let endsInMateForSideToMoveStart = false;
@@ -193,7 +369,9 @@ function simulatePv(
   try {
     const chess = new Chess(fen);
     const startMat = getMaterialDiff(chess, perspective);
+    const startBenMat = getMaterialDiff(chess, beneficiary);
     const startTurn = chess.turn();
+    const matHistory: number[] = [];
 
     const limit = Math.min(pv.length, maxPlies);
     for (let i = 0; i < limit; i++) {
@@ -205,7 +383,11 @@ function simulatePv(
         promotion: uci.length > 4 ? uci[4] : undefined,
       });
       if (!move) break;
-      sans.push(move.san);
+
+      const curMat = getMaterialDiff(chess, perspective);
+      const benMatNow = getMaterialDiff(chess, beneficiary);
+      matHistory.push(curMat);
+
       const step: PvMoveStep = {
         san: move.san,
         uci,
@@ -216,24 +398,39 @@ function simulatePv(
         to: move.to,
         captured: move.captured ? PIECE_NAMES[move.captured] : undefined,
         capturedChar: move.captured,
+        promotion: move.promotion,
         givesCheck: chess.inCheck(),
         givesMate: chess.isCheckmate(),
         isCastle: move.flags.includes('k') || move.flags.includes('q'),
+        beneficiaryMatDelta: benMatNow - startBenMat,
       };
-      steps.push(step);
-      walkthroughSteps.push({
+      allSteps.push(step);
+      allWalkthrough.push({
         fen: chess.fen(),
         uci,
         san: move.san,
         mover: move.color === 'w' ? 'white' : 'black',
       });
-      if (chess.isCheckmate() && move.color === startTurn) {
-        endsInMateForSideToMoveStart = true;
+      if (chess.isCheckmate()) {
+        if (move.color === startTurn) {
+          endsInMateForSideToMoveStart = true;
+        }
         break;
       }
     }
 
-    const endMat = getMaterialDiff(chess, perspective);
+    const { length, cruxIndex } = selectDynamicCruxLength(allSteps, maxPlies);
+    const steps = allSteps.slice(0, length);
+    const sans = steps.map((s) => s.san);
+    const walkthroughSteps = allWalkthrough.slice(0, length + 1);
+    if (cruxIndex !== null && walkthroughSteps[cruxIndex + 1]) {
+      walkthroughSteps[cruxIndex + 1] = {
+        ...walkthroughSteps[cruxIndex + 1],
+        isCrux: true,
+      };
+    }
+
+    const endMat = length > 0 ? matHistory[length - 1] : startMat;
     return {
       sans,
       steps,
@@ -562,8 +759,9 @@ export function generateMoveCommentary(params: {
         ? [afterAnalysis.bestMove]
         : [];
 
-  const bestSim = simulatePv(beforeRecord.fen, beforePv, mover, 5);
-  const replySim = simulatePv(moveRecord.fen, afterPv, mover, 5);
+  const opponentColor: 'white' | 'black' = mover === 'white' ? 'black' : 'white';
+  const bestSim = simulatePv(beforeRecord.fen, beforePv, mover, mover);
+  const replySim = simulatePv(moveRecord.fen, afterPv, mover, opponentColor);
 
   const evalBeforeText = formatEval(beforeAnalysis.eval);
   const evalAfterText = formatEval(afterAnalysis.eval);
@@ -614,7 +812,7 @@ export function generateMoveCommentary(params: {
   } else {
     const oppReply = replySim.firstMoveDetails;
     if (afterPv.length > 0 && replySim.sans.length > 0) {
-      refutationLineSan = replySim.sans.slice(0, 4).join(' ');
+      refutationLineSan = replySim.sans.slice(0, 8).join(' ');
     }
 
     why = buildErrorExplanation({

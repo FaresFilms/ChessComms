@@ -1077,6 +1077,13 @@ export function GameAnalysisView({
                         steps,
                       });
                     }}
+                    onUpdateWalkthroughSteps={(steps: WalkthroughStep[]) => {
+                      setWalkthrough((prev) =>
+                        prev && prev.targetPly === selectedCommentary.ply
+                          ? { ...prev, steps }
+                          : prev,
+                      );
+                    }}
                     onStepWalkthrough={(stepIndex) => {
                       setWalkthrough((prev) =>
                         prev
