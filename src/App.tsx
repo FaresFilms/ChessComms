@@ -108,7 +108,10 @@ import type {
 export function App() {
   const [initialAnalyzeGameId] = useState<string | null>(() => {
     try {
-      return new URLSearchParams(window.location.search).get('game');
+      const fromQuery = new URLSearchParams(window.location.search).get('game');
+      if (fromQuery) return fromQuery;
+      const m = window.location.pathname.match(/^\/analyze\/([^/?#]+)/);
+      return m ? decodeURIComponent(m[1]) : null;
     } catch {
       return null;
     }
@@ -117,7 +120,13 @@ export function App() {
   const [mode, setMode] = useState<'lichess' | 'local' | 'practice' | 'analyze'>(() => {
     try {
       const p = new URLSearchParams(window.location.search);
-      if (p.has('game') || p.get('tab') === 'analyze') return 'analyze';
+      if (
+        p.has('game') ||
+        p.get('tab') === 'analyze' ||
+        window.location.pathname.startsWith('/analyze')
+      ) {
+        return 'analyze';
+      }
       return getLastAppMode() ?? 'practice';
     } catch {
       return 'practice';
@@ -623,7 +632,13 @@ export function App() {
     didAutoStartRef.current = true;
     try {
       const p = new URLSearchParams(window.location.search);
-      if (p.has('game') || p.get('tab') === 'analyze') return;
+      if (
+        p.has('game') ||
+        p.get('tab') === 'analyze' ||
+        window.location.pathname.startsWith('/analyze')
+      ) {
+        return;
+      }
     } catch {
       // ignore URL errors
     }
