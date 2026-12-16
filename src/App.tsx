@@ -18,8 +18,10 @@ import {
   Radio,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   SlidersHorizontal,
   Sparkles,
+  Swords,
   Tv,
   Volume2,
   VolumeX,
@@ -70,6 +72,7 @@ import {
   playGameEndSound,
   playGameStartSound,
   playMoveSound,
+  playSound,
   preloadSounds,
   setSoundEnabled as persistSoundEnabled,
 } from './analysis/sounds';
@@ -86,7 +89,7 @@ import { MoveList } from './components/MoveList';
 import { PersonalCoachView } from './components/PersonalCoachView';
 import { PlayerBar } from './components/PlayerBar';
 import { SavedGamesPanel } from './components/SavedGamesPanel';
-import { StockfishBot } from './engine/bot';
+import { StockfishBot, type BotPlayStyle } from './engine/bot';
 import { StockfishManager } from './engine/stockfish';
 import {
   fetchLichessTvGameId,
@@ -161,7 +164,17 @@ export function App() {
   const [localPresetIdx, setLocalPresetIdx] = useState(3);
 
   // Practice vs Bot state
-  const [botElo, setBotElo] = useState(1200);
+  const [botElo, setBotElo] = useState(1000);
+  const [botStyle, setBotStyle] = useState<BotPlayStyle>(() => {
+    const saved = window.localStorage.getItem('lcc-bot-style');
+    return saved === 'standard' ? 'standard' : 'human';
+  });
+  const [coachFreezeEnabled, setCoachFreezeEnabled] = useState<boolean>(() => {
+    const saved = window.localStorage.getItem('lcc-coach-freeze');
+    return saved !== 'false';
+  });
+  const [dismissedFreezePly, setDismissedFreezePly] = useState<number | null>(null);
+  const lastFreezeSoundPlyRef = useRef<number | null>(null);
   const [playerColor, setPlayerColor] = useState<'white' | 'black'>('white');
   const [botEnabled, setBotEnabled] = useState(true);
   const [botThinking, setBotThinking] = useState(false);
@@ -816,9 +829,64 @@ export function App() {
     });
   }, [botElo, botEnabled, mode, playerColor]);
 
+  // Mid-Game Coach Freeze: pause bot right after player makes a mistake/blunder
+  const latestPlyForFreeze = plies.length > 0 ? plies[plies.length - 1] : null;
+  const freezeTurn: 'white' | 'black' =
+    latestPlyForFreeze?.fen.split(' ')[1] === 'b' ? 'black' : 'white';
+  const freezeCandidateActive =
+    mode === 'practice' &&
+    botEnabled &&
+    coachFreezeEnabled &&
+    streamState === 'live' &&
+    Boolean(latestPlyForFreeze && latestPlyForFreeze.ply >= 1) &&
+    freezeTurn !== playerColor &&
+    latestPlyForFreeze?.ply !== dismissedFreezePly;
+
+  const latestFreezeClassification = useMemo(() => {
+    if (!latestPlyForFreeze || latestPlyForFreeze.ply < 1 || !latestPlyForFreeze.uci) {
+      return undefined;
+    }
+    const before = analyses[latestPlyForFreeze.ply - 1];
+    const after = analyses[latestPlyForFreeze.ply];
+    if (!before?.final || !after?.final) return undefined;
+    const mover: 'white' | 'black' =
+      latestPlyForFreeze.ply % 2 === 1 ? 'white' : 'black';
+    return classifyMove(latestPlyForFreeze.uci, mover, before, after);
+  }, [latestPlyForFreeze, analyses]);
+
+  const awaitingFreezeEval = freezeCandidateActive && !latestFreezeClassification;
+
+  const midGameFreeze =
+    freezeCandidateActive &&
+    Boolean(
+      latestFreezeClassification &&
+        (latestFreezeClassification.rating === 'blunder' ||
+          latestFreezeClassification.rating === 'mistake'),
+    )
+      ? {
+          ply: latestPlyForFreeze!.ply,
+          san: latestPlyForFreeze!.san ?? latestPlyForFreeze!.uci ?? '',
+          classification: latestFreezeClassification!,
+        }
+      : null;
+
+  useEffect(() => {
+    if (!midGameFreeze) return;
+    if (lastFreezeSoundPlyRef.current === midGameFreeze.ply) return;
+    lastFreezeSoundPlyRef.current = midGameFreeze.ply;
+    playSound('error', { volume: 0.65 });
+  }, [midGameFreeze]);
+
   // Bot move execution loop in Practice Mode
   useEffect(() => {
-    if (mode !== 'practice' || !botEnabled || streamState !== 'live' || plies.length === 0) {
+    if (
+      mode !== 'practice' ||
+      !botEnabled ||
+      streamState !== 'live' ||
+      plies.length === 0 ||
+      awaitingFreezeEval ||
+      midGameFreeze !== null
+    ) {
       return;
     }
     const latest = plies[plies.length - 1];
@@ -832,7 +900,7 @@ export function App() {
 
     const timer = window.setTimeout(async () => {
       if (cancelled || !botRef.current) return;
-      const uci = await botRef.current.getMove(latest.fen, botElo);
+      const uci = await botRef.current.getMove(latest.fen, botElo, botStyle);
       if (cancelled || !uci) {
         if (!cancelled) setBotThinking(false);
         return;
@@ -881,7 +949,17 @@ export function App() {
       botRef.current?.cancelPending();
       setBotThinking(false);
     };
-  }, [mode, botEnabled, streamState, plies, playerColor, botElo]);
+  }, [
+    mode,
+    botEnabled,
+    streamState,
+    plies,
+    playerColor,
+    botElo,
+    botStyle,
+    awaitingFreezeEval,
+    midGameFreeze,
+  ]);
 
   const handlePlayBotMoveNow = useCallback(async () => {
     if (mode !== 'practice' || streamState !== 'live' || botThinking || plies.length === 0) {
@@ -907,7 +985,7 @@ export function App() {
     setBotThinking(true);
 
     try {
-      const uci = await botRef.current.getMove(latest.fen, botElo);
+      const uci = await botRef.current.getMove(latest.fen, botElo, botStyle);
       if (practiceSeqRef.current !== seqAtStart || !uci) return;
 
       const chess = new Chess(latest.fen);
@@ -946,7 +1024,7 @@ export function App() {
     } finally {
       setBotThinking(false);
     }
-  }, [mode, streamState, botThinking, plies, botElo]);
+  }, [mode, streamState, botThinking, plies, botElo, botStyle]);
 
   const applyPracticePlayerMove = useCallback(
     (from: string, to: string, promotion?: string) => {
@@ -1026,6 +1104,8 @@ export function App() {
     setWalkthrough(null);
     setPendingPromo(null);
     setBoardBadge(null);
+    setDismissedFreezePly(null);
+    lastFreezeSoundPlyRef.current = null;
     pendingBadgePlyRef.current = null;
 
     const latest = plies[plies.length - 1];
@@ -1540,6 +1620,91 @@ export function App() {
       ) : (
       <main className="main-grid">
         <section className="stage-column">
+          {midGameFreeze && !walkthrough && (
+            <div
+              className={`coach-freeze-banner freeze-${midGameFreeze.classification.rating}`}
+            >
+              <div className="coach-freeze-head">
+                <div className="coach-freeze-title">
+                  <ShieldAlert size={17} />
+                  <strong>
+                    Coach Freeze —{' '}
+                    {midGameFreeze.classification.rating === 'blunder'
+                      ? 'Blunder'
+                      : 'Mistake'}{' '}
+                    ({midGameFreeze.san})
+                  </strong>
+                  <span className="coach-freeze-drop">
+                    -{Math.round(midGameFreeze.classification.winLoss)}% win chance
+                  </span>
+                </div>
+                <span className="coach-freeze-sub">Bot paused so you can fix this now</span>
+              </div>
+
+              {activeCommentary && activeCommentary.why && (
+                <p className="coach-freeze-why">{activeCommentary.why}</p>
+              )}
+
+              <div className="coach-freeze-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    handlePracticeTakeback();
+                    setCoachHintVisible(true);
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  <span>Undo &amp; Find Better Move</span>
+                </button>
+
+                {activeCommentary && activeCommentary.punishmentWalkthrough.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      setWalkthrough({
+                        kind: 'punishment',
+                        targetPly: activeCommentary.ply,
+                        stepIndex: 1,
+                        steps: activeCommentary.punishmentWalkthrough,
+                      })
+                    }
+                  >
+                    <Swords size={14} />
+                    <span>Watch Punishment</span>
+                  </button>
+                )}
+
+                {activeCommentary && activeCommentary.betterWalkthrough.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      setWalkthrough({
+                        kind: 'better',
+                        targetPly: activeCommentary.ply,
+                        stepIndex: 1,
+                        steps: activeCommentary.betterWalkthrough,
+                      })
+                    }
+                  >
+                    <Sparkles size={14} />
+                    <span>Show Better Move</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setDismissedFreezePly(midGameFreeze.ply)}
+                >
+                  <span>Play Anyway →</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {walkthrough && (
             <button
               type="button"
@@ -1754,6 +1919,54 @@ export function App() {
                 <div className="practice-action-row practice-action-row-3">
                   <button
                     type="button"
+                    className={`btn btn-secondary btn-sm ${coachFreezeEnabled ? 'btn-coach-freeze-on' : ''}`}
+                    disabled={!botEnabled}
+                    onClick={() => {
+                      setCoachFreezeEnabled((prev) => {
+                        const next = !prev;
+                        window.localStorage.setItem('lcc-coach-freeze', String(next));
+                        if (!next) setDismissedFreezePly(null);
+                        return next;
+                      });
+                    }}
+                    title="Pause the bot immediately when you play a mistake or blunder so you can fix it mid-game"
+                  >
+                    <ShieldAlert size={14} />
+                    <span>Freeze: {coachFreezeEnabled ? 'ON' : 'OFF'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`btn btn-secondary btn-sm ${botStyle === 'human' ? 'btn-active' : ''}`}
+                    disabled={!botEnabled}
+                    onClick={() => {
+                      setBotStyle((prev) => {
+                        const next: BotPlayStyle = prev === 'human' ? 'standard' : 'human';
+                        window.localStorage.setItem('lcc-bot-style', next);
+                        return next;
+                      });
+                    }}
+                    title="Human-Style plays aggressive checks, captures, and real human traps instead of passive bot moves"
+                  >
+                    <Swords size={14} />
+                    <span>{botStyle === 'human' ? 'Human-Style' : 'Standard Bot'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={streamState !== 'live' || botThinking}
+                    onClick={() => void handlePlayBotMoveNow()}
+                    title="Have the AI play one move for the current side to move"
+                  >
+                    <Play size={15} />
+                    <span>{botThinking ? 'Thinking...' : 'Play AI Move'}</span>
+                  </button>
+                </div>
+
+                <div className="practice-action-row practice-action-row-2">
+                  <button
+                    type="button"
                     className={`btn btn-secondary btn-sm ${hintVisible ? 'btn-hint-active' : ''}`}
                     disabled={streamState !== 'live' || botThinking || !followingLive}
                     onClick={() => setHintVisible((v) => !v)}
@@ -1770,17 +1983,6 @@ export function App() {
                   >
                     <Sparkles size={15} />
                     <span>{coachHintVisible ? 'Hide Nudge' : 'Coach Nudge'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    disabled={streamState !== 'live' || botThinking}
-                    onClick={() => void handlePlayBotMoveNow()}
-                    title="Have the AI play one move for the current side to move"
-                  >
-                    <Play size={15} />
-                    <span>{botThinking ? 'Thinking...' : 'Play AI Move'}</span>
                   </button>
                 </div>
 

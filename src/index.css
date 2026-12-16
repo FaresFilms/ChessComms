@@ -4727,3 +4727,337 @@ button.coach-msg-ply-chip:hover {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+
+/* ==========================================================================
+   Mid-Game Coach Freeze Banner (Practice Mode) & Blunder Reel Modal
+   ========================================================================== */
+
+.btn-coach-freeze-on {
+  border-color: rgba(239, 68, 68, 0.55) !important;
+  background: rgba(239, 68, 68, 0.16) !important;
+  color: #fecaca !important;
+}
+
+.practice-action-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.coach-freeze-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: linear-gradient(165deg, rgba(239, 68, 68, 0.18) 0%, rgba(28, 25, 23, 0.98) 100%);
+  border: 1px solid rgba(239, 68, 68, 0.6);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  animation: freezeSlideIn 0.18s ease-out;
+}
+
+.coach-freeze-banner.freeze-mistake {
+  background: linear-gradient(165deg, rgba(245, 158, 11, 0.18) 0%, rgba(28, 25, 23, 0.98) 100%);
+  border-color: rgba(245, 158, 11, 0.58);
+}
+
+@keyframes freezeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.coach-freeze-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.coach-freeze-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  color: #fecaca;
+  font-size: 0.94rem;
+}
+
+.coach-freeze-banner.freeze-mistake .coach-freeze-title {
+  color: #fde68a;
+}
+
+.coach-freeze-drop {
+  font-size: 0.74rem;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #fca5a5;
+}
+
+.coach-freeze-sub {
+  font-size: 0.74rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.coach-freeze-why {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.48;
+  color: #f1f5f9;
+}
+
+.coach-freeze-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+/* Blunder Reel Launch & Modal */
+.reel-launch-btn {
+  background: linear-gradient(135deg, #f59e0b 0%, #ef4444 100%) !important;
+  border-color: rgba(251, 191, 36, 0.5) !important;
+  color: #fff !important;
+  font-weight: 800 !important;
+}
+
+.reel-launch-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.blunder-reel-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(10, 10, 12, 0.78);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.blunder-reel-modal {
+  width: 100%;
+  max-width: 880px;
+  max-height: 92vh;
+  overflow-y: auto;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+}
+
+.blunder-reel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+  background: #1b1a17;
+}
+
+.blunder-reel-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.blunder-reel-title strong {
+  display: block;
+  font-size: 1rem;
+}
+
+.blunder-reel-sub {
+  display: block;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.reel-icon {
+  color: #facc15;
+}
+
+.blunder-reel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px 18px;
+}
+
+.blunder-reel-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: #1a1916;
+  overflow: hidden;
+}
+
+.blunder-reel-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #f59e0b, #81b64c);
+  transition: width 0.22s ease;
+}
+
+.blunder-reel-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 430px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.blunder-reel-board-col {
+  width: 100%;
+}
+
+.blunder-reel-info-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.reel-prompt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: #1d1c19;
+  border: 1px solid var(--border);
+}
+
+.reel-prompt-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.reel-rating-pill {
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+
+.reel-rating-pill.blunder {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+.reel-rating-pill.mistake {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+}
+
+.reel-move-pill {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.reel-prompt-heading {
+  margin: 0;
+  font-size: 0.98rem;
+  color: #f8fafc;
+  line-height: 1.35;
+}
+
+.reel-prompt-hint {
+  margin: 0;
+  font-size: 0.81rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.reel-feedback {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.reel-feedback-success {
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(34, 197, 94, 0.45);
+  color: #bbf7d0;
+}
+
+.reel-feedback-warn {
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+}
+
+.reel-feedback-info {
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: #bae6fd;
+}
+
+.reel-action-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.reel-nav-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  margin-top: auto;
+}
+
+.blunder-reel-done {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  padding: 40px 24px;
+}
+
+.blunder-reel-done h3 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.blunder-reel-done p {
+  margin: 0;
+  color: var(--muted);
+  max-width: 420px;
+}
+
+.reel-trophy {
+  color: #facc15;
+}
+
+.blunder-reel-done-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+@media (max-width: 780px) {
+  .blunder-reel-grid {
+    grid-template-columns: 1fr;
+  }
+}

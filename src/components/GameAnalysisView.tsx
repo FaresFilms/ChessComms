@@ -19,6 +19,7 @@ import {
   Trash2,
   Volume2,
   VolumeX,
+  Zap,
 } from 'lucide-react';
 import {
   AI_MODEL_LABELS,
@@ -60,6 +61,7 @@ import { playMoveSound, preloadSounds } from '../analysis/sounds';
 import { StockfishManager } from '../engine/stockfish';
 import type { MoveClassification, PlyRecord, PositionAnalysis } from '../types';
 import { AccuracyPanel } from './AccuracyPanel';
+import { BlunderReelModal } from './BlunderReelModal';
 import { ChessBoard } from './ChessBoard';
 import { CoachChatPanel } from './CoachChatPanel';
 import { CommentaryCard } from './CommentaryCard';
@@ -112,6 +114,7 @@ export function GameAnalysisView({
 
   const [importOpen, setImportOpen] = useState(false);
   const [lessonsOpen, setLessonsOpen] = useState(false);
+  const [blunderReelOpen, setBlunderReelOpen] = useState(false);
   const [pgnInput, setPgnInput] = useState('');
   const [pgnSide, setPgnSide] = useState<'white' | 'black'>('white');
   const [chesscomUser, setChesscomUser] = useState(() => {
@@ -715,6 +718,20 @@ export function GameAnalysisView({
   const lessonCountReady =
     (gameReview?.mainLesson ? 1 : 0) + (gameReview?.secondaryLessons.length ?? 0);
 
+  const playerMistakeCount = useMemo(() => {
+    if (!selectedGame) return 0;
+    let count = 0;
+    for (let i = 1; i < plies.length; i++) {
+      const mover: 'white' | 'black' = i % 2 === 1 ? 'white' : 'black';
+      if (mover !== selectedGame.playedAs) continue;
+      const cls = classifications[plies[i].ply];
+      if (cls && (cls.rating === 'blunder' || cls.rating === 'mistake')) {
+        count++;
+      }
+    }
+    return count;
+  }, [selectedGame, plies, classifications]);
+
   return (
     <div className="analysis-shell">
       {/* Top Library & Categorized Browser Bar */}
@@ -727,6 +744,20 @@ export function GameAnalysisView({
           </div>
 
           <div className="analysis-library-actions">
+            {selectedGame && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm reel-launch-btn"
+                onClick={() => setBlunderReelOpen(true)}
+                disabled={plies.length < 2}
+                title="Skip normal moves and interactively quiz only your mistakes and blunders"
+              >
+                <Zap size={14} />
+                <span>
+                  Blunder Reel{playerMistakeCount > 0 ? ` (${playerMistakeCount})` : ''}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -1249,6 +1280,17 @@ export function GameAnalysisView({
             </div>
           </aside>
         </main>
+      )}
+      {selectedGame && (
+        <BlunderReelModal
+          open={blunderReelOpen}
+          onClose={() => setBlunderReelOpen(false)}
+          game={selectedGame}
+          plies={plies}
+          analyses={analyses}
+          classifications={classifications}
+          onJumpToPly={(ply) => handleSelectPly(ply)}
+        />
       )}
     </div>
   );
