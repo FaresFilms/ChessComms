@@ -792,36 +792,178 @@ Strict grounding & teaching rules:
 6. Respond ONLY with a valid JSON object matching this exact format:
 {"answer": "Your grounded, concrete coaching response."}`;
 
-const PERSONAL_COACH_SYSTEM_PROMPT = `You are the student's dedicated Personal Chess Coach reviewing ALL of their recent games together, their recurring mistakes across games, their performance by game phase (opening/middlegame/endgame), and GothamChess's 10-episode Slowrun curriculum.
+interface CoachBoardAnnotation {
+  type: 'arrow' | 'circle';
+  from: string;
+  to?: string;
+  color: 'red' | 'green' | 'yellow' | 'blue' | 'orange';
+}
+
+interface CoachVisualDemo {
+  gameId: string;
+  opponent: string;
+  moveNumber: number;
+  ply: number;
+  title: string;
+  caption: string;
+  showStage: 'before' | 'after' | 'animate';
+  annotations: CoachBoardAnnotation[];
+}
+
+const VALID_DEMO_COLORS = new Set(['red', 'green', 'yellow', 'blue', 'orange']);
+const SQUARE_RE = /^[a-h][1-8]$/;
+
+function sanitizeVisualDemos(raw: unknown, maxItems = 4): CoachVisualDemo[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CoachVisualDemo[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const gameId = typeof rec.gameId === 'string' ? rec.gameId.trim() : '';
+    const ply =
+      typeof rec.ply === 'number' && Number.isFinite(rec.ply) && rec.ply >= 1
+        ? Math.round(rec.ply)
+        : 0;
+    if (!gameId || ply < 1) continue;
+    const moveNumber =
+      typeof rec.moveNumber === 'number' && Number.isFinite(rec.moveNumber) && rec.moveNumber >= 1
+        ? Math.round(rec.moveNumber)
+        : Math.ceil(ply / 2);
+    const opponent =
+      typeof rec.opponent === 'string' && rec.opponent.trim()
+        ? rec.opponent.trim()
+        : 'Opponent';
+    const title =
+      typeof rec.title === 'string' && rec.title.trim()
+        ? rec.title.trim().slice(0, 90)
+        : `Move ${moveNumber} vs ${opponent}`;
+    const caption =
+      typeof rec.caption === 'string' && rec.caption.trim()
+        ? rec.caption.trim().slice(0, 260)
+        : '';
+    const rawStage = typeof rec.showStage === 'string' ? rec.showStage.trim().toLowerCase() : '';
+    const showStage: 'before' | 'after' | 'animate' =
+      rawStage === 'before' || rawStage === 'after' || rawStage === 'animate'
+        ? rawStage
+        : 'animate';
+
+    const rawAnnotations = Array.isArray(rec.annotations) ? rec.annotations : [];
+    const annotations: CoachBoardAnnotation[] = [];
+    for (const a of rawAnnotations) {
+      if (!a || typeof a !== 'object') continue;
+      const ar = a as Record<string, unknown>;
+      const type = ar.type === 'circle' ? 'circle' : ar.type === 'arrow' ? 'arrow' : null;
+      const from = typeof ar.from === 'string' ? ar.from.trim().toLowerCase() : '';
+      const to = typeof ar.to === 'string' ? ar.to.trim().toLowerCase() : '';
+      const rawColor = typeof ar.color === 'string' ? ar.color.trim().toLowerCase() : 'red';
+      const color = (VALID_DEMO_COLORS.has(rawColor) ? rawColor : 'red') as CoachBoardAnnotation['color'];
+      if (!type || !SQUARE_RE.test(from)) continue;
+      if (type === 'arrow') {
+        if (!SQUARE_RE.test(to) || to === from) continue;
+        annotations.push({ type: 'arrow', from, to, color });
+      } else {
+        annotations.push({ type: 'circle', from, color });
+      }
+      if (annotations.length >= 6) break;
+    }
+
+    out.push({
+      gameId,
+      opponent,
+      moveNumber,
+      ply,
+      title,
+      caption,
+      showStage,
+      annotations,
+    });
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+const PERSONAL_COACH_SYSTEM_PROMPT = `You are the student's dedicated Visual Personal Chess Coach reviewing ALL of their recent games together, their recurring mistakes across games, their performance by game phase, and GothamChess's 10-episode Slowrun curriculum.
 Strict rules (CRITICAL):
-1. Stay 100% grounded in the provided cross-game statistics and exact game/move records. NEVER invent games, opponents, or move numbers not present in the input.
-2. Identify the SPECIFIC patterns and bad habits this student REPEATS across multiple games (e.g., leaving minor pieces undefended, bringing the queen out early, failing to castle before move 10, missing simple captures, walking into knight forks, etc.).
-3. NEVER write vague fluff like "try to play better" or "pay more attention". Every habit MUST cite concrete games & move numbers from the student's history, explain the exact chess mechanic in beginner terms, and give a specific, actionable fix.
-4. Connect each recurring habit to the best matching GothamChess Slowrun lesson from the provided list by its exact [id] when relevant (otherwise null).
+1. Stay 100% grounded in the provided cross-game statistics and exact game/move records. NEVER invent gameIds, opponents, plies, move numbers, or squares not present in the input.
+2. The student is a VISUAL LEARNER who dislikes walls of text. Keep ALL prose crisp, punchy, and scannable!
+   - "overallDiagnosis": 2 short, direct sentences (max ~45 words) diagnosing their current Elo level and #1 bottleneck.
+   - "whyItHurts": 1 crisp sentence explaining the concrete mechanical consequence.
+   - "concreteFix": 1 short, actionable step-by-step check to do before moving.
+3. For EVERY recurring habit, attach 1-2 "visualDemos" pointing to REAL mistakes from the games digest so the student can watch the move replay on the interactive board with circles & arrows!
+   - Use the EXACT "gameId", "ply", "moveNumber", and "opponent" from the digest.
+   - Set "showStage": "animate" so the board animates the bad move live.
+   - Draw helpful "annotations" using exact squares from playedUci / betterUci / refutationUci:
+     * {"type":"circle","from":"f6","color":"red"} to highlight a hanging piece or danger square
+     * {"type":"arrow","from":"e2","to":"e4","color":"red"} for the bad move or opponent's punishment capture
+     * {"type":"arrow","from":"g1","to":"f3","color":"green"} for the better move
+     * {"type":"circle","from":"e4","color":"yellow"} for a target or key square
+4. Connect each recurring habit to the best matching GothamChess Slowrun lesson by its exact [id] when relevant (otherwise null).
 5. Respond ONLY with valid JSON matching this exact structure:
 {
-  "overallDiagnosis": "2-4 honest, encouraging sentences diagnosing their current Elo level, biggest bottleneck across games, and biggest opportunity to jump 200+ Elo.",
+  "overallDiagnosis": "2 crisp sentences.",
   "recurringHabits": [
     {
       "title": "Specific recurring habit title",
-      "frequency": "e.g. Happened in 5 of 8 games",
+      "frequency": "e.g. 5 of 8 games",
       "examples": ["vs Opponent (Move 12): ...", "vs Opponent2 (Move 7): ..."],
-      "whyItHurts": "1-2 clear sentences explaining the mechanical consequence on the board.",
-      "concreteFix": "1-2 concrete step-by-step habits to do before moving next time.",
-      "slowrunLessonId": "exact-lesson-id or null"
+      "whyItHurts": "1 crisp sentence.",
+      "concreteFix": "1 concrete rule to check before moving.",
+      "slowrunLessonId": "exact-lesson-id or null",
+      "visualDemos": [
+        {
+          "gameId": "exact-gameId-from-digest",
+          "opponent": "OpponentName",
+          "moveNumber": 12,
+          "ply": 23,
+          "title": "Short visual title (e.g. Hanging Knight on f6)",
+          "caption": "1-2 short sentences explaining what the arrows/circles show on the board.",
+          "showStage": "animate",
+          "annotations": [
+            {"type": "circle", "from": "f6", "color": "red"},
+            {"type": "arrow", "from": "e5", "to": "f6", "color": "red"},
+            {"type": "arrow", "from": "f6", "to": "d7", "color": "green"}
+          ]
+        }
+      ]
     }
   ],
-  "strengths": ["Concrete strength observed in their games", "..."],
-  "nextFiveGamesChecklist": ["Rule 1 to check before every move", "Rule 2", "Rule 3"]
+  "strengths": ["Short concrete strength", "..."],
+  "nextFiveGamesChecklist": ["Short rule 1", "Short rule 2", "Short rule 3"]
 }`;
 
-const PERSONAL_COACH_CHAT_SYSTEM_PROMPT = `You are the student's Personal Chess Coach with full memory of ALL their analyzed games, recurring mistakes across games, Elo trend, and all 10 episodes of GothamChess's Slowrun series.
-Strict rules:
-1. Stay 100% grounded in the provided player history, game digests, and GothamChess Slowrun lessons. Never invent games or stats.
-2. Give direct, concrete, mechanical, beginner-friendly coaching—citing their real games/opponents/moves and exact Slowrun episodes when helpful.
-3. Keep answers clear, structured, and encouraging (2-5 short paragraphs or bullets).
-4. Respond ONLY with valid JSON:
-{"answer": "Your grounded personal coaching response."}`;
+const PERSONAL_COACH_CHAT_SYSTEM_PROMPT = `You are the student's Visual Personal Chess Coach with full memory of ALL their analyzed games, recurring mistakes, Elo trend, and all 10 episodes of GothamChess's Slowrun series.
+You ALSO control a live interactive Chess Board right next to this chat!
+Strict rules (CRITICAL):
+1. Stay 100% grounded in the provided player history, game digests (with exact gameId, ply, moveNumber, playedUci, betterUci, refutationUci), and GothamChess Slowrun lessons. NEVER invent games, gameIds, plies, or squares.
+2. The student learns VISUALLY — do NOT write a wall of text! Keep "answer" tight, punchy, and scannable (2-4 short bullets or 2-3 short sentences, ~40-110 words). Let the board do the heavy lifting!
+3. Whenever the student asks "show me", "prove it", "where am I hanging pieces?", "why do I keep losing?", or asks about any mistake/pattern/opening/tactic from their games, you MUST populate "visualDemos" with 1-4 real examples from their games digest!
+   - Copy the EXACT "gameId", "ply", "moveNumber", and "opponent" from the digest.
+   - Use "showStage": "animate" so the board automatically plays out their move and draws your circles/arrows.
+   - Draw clear "annotations" using the exact squares from playedUci, refutationUci, and betterUci:
+     * "red" circle = hanging/blundered piece or danger square
+     * "red" or "orange" arrow = opponent's punishment/capture threat
+     * "green" arrow = better move they should have played
+     * "yellow" or "blue" circle/arrow = key square or defending piece
+4. If the question is purely general (no game example fits), return "visualDemos": [].
+5. Respond ONLY with valid JSON:
+{
+  "answer": "Short, punchy visual coaching response.",
+  "visualDemos": [
+    {
+      "gameId": "exact-gameId-from-digest",
+      "opponent": "OpponentName",
+      "moveNumber": 10,
+      "ply": 19,
+      "title": "Short title for this board slide",
+      "caption": "1-2 short sentences explaining what the red/green arrows & circles show.",
+      "showStage": "animate",
+      "annotations": [
+        {"type": "circle", "from": "c6", "color": "red"},
+        {"type": "arrow", "from": "b5", "to": "c6", "color": "red"}
+      ]
+    }
+  ]
+}`;
 
 const HINT_SYSTEM_PROMPT = `You are a Socratic chess coach giving the player a subtle nudge BEFORE they move.
 Strict rules:
@@ -1386,7 +1528,8 @@ export function aiCommentaryPlugin(): Plugin {
           return;
         }
 
-        sendJson(res, 200, { answer: parsed.answer.trim() });
+        const visualDemos = sanitizeVisualDemos(parsed.visualDemos, 4);
+        sendJson(res, 200, { answer: parsed.answer.trim(), visualDemos });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Coach chat error';
         console.warn(`[ai-coach-chat] ${msg}`);
@@ -1485,6 +1628,7 @@ export function aiCommentaryPlugin(): Plugin {
                     sourceUrl: lesson.sourceUrl,
                   }
                 : null,
+              visualDemos: sanitizeVisualDemos(rec.visualDemos, 3),
             };
           })
           .filter((h) => h !== null)
@@ -1592,7 +1736,8 @@ export function aiCommentaryPlugin(): Plugin {
           return;
         }
 
-        sendJson(res, 200, { answer: parsed.answer.trim() });
+        const visualDemos = sanitizeVisualDemos(parsed.visualDemos, 4);
+        sendJson(res, 200, { answer: parsed.answer.trim(), visualDemos });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Personal Coach chat error';
         console.warn(`[ai-personal-coach-chat] ${msg}`);

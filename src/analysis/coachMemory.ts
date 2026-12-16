@@ -40,13 +40,19 @@ export interface RecordedMistakeDetail {
   winLoss: number;
   evalBefore: string;
   evalAfter: string;
+  beforeFen?: string;
+  afterFen?: string;
+  playedUci?: string;
+  betterMoveUci?: string | null;
   betterMoveSan: string | null;
+  refutationUci?: string | null;
   refutationLineSan: string | null;
   tags: MistakePatternTag[];
 }
 
 export interface GameCoachProfile {
   gameId: string;
+  accountUsername?: string;
   white: string;
   black: string;
   playedAs: 'white' | 'black';
@@ -67,6 +73,90 @@ export interface GameCoachProfile {
 }
 
 const STORAGE_KEY = 'lcc-personal-coach-profiles';
+const ACCOUNTS_KEY = 'lcc-coach-accounts';
+const ACTIVE_ACCOUNT_KEY = 'lcc-coach-active-account';
+
+export function normalizeAccountKey(username: string): string {
+  return username.trim().toLowerCase();
+}
+
+export function loadCoachAccounts(): string[] {
+  try {
+    const raw = window.localStorage.getItem(ACCOUNTS_KEY);
+    let list: string[] = [];
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        list = parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+      }
+    }
+    const legacyUser = window.localStorage.getItem('lcc-chesscom-user')?.trim();
+    if (legacyUser && !list.some((u) => u.toLowerCase() === legacyUser.toLowerCase())) {
+      list = [legacyUser, ...list];
+    }
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+export function persistCoachAccounts(accounts: string[]): string[] {
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const raw of accounts) {
+    const t = raw.trim();
+    if (!t) continue;
+    const key = t.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    clean.push(t);
+  }
+  try {
+    window.localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(clean));
+  } catch {
+    // ignore storage errors
+  }
+  return clean;
+}
+
+export function getActiveCoachAccount(): string | null {
+  try {
+    const active = window.localStorage.getItem(ACTIVE_ACCOUNT_KEY)?.trim();
+    if (active) return active;
+    const accounts = loadCoachAccounts();
+    return accounts[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveCoachAccount(username: string | null): void {
+  try {
+    if (username && username.trim()) {
+      window.localStorage.setItem(ACTIVE_ACCOUNT_KEY, username.trim());
+    } else {
+      window.localStorage.removeItem(ACTIVE_ACCOUNT_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getGamePerspectiveForAccount(
+  game: RecordedGame,
+  accountUsername: string | null,
+): 'white' | 'black' | null {
+  if (!accountUsername) return game.playedAs;
+  const target = normalizeAccountKey(accountUsername);
+  if (game.white.trim().toLowerCase() === target) return 'white';
+  if (game.black.trim().toLowerCase() === target) return 'black';
+  return null;
+}
+
+export function getProfileStorageKey(gameId: string, accountUsername?: string | null): string {
+  const acc = accountUsername ? normalizeAccountKey(accountUsername) : 'default';
+  return `${acc}::${gameId}`;
+}
 
 const PIECE_VAL: Record<string, number> = {
   p: 1,
@@ -194,22 +284,26 @@ export function buildGameCoachProfile(params: {
   analyses: Record<number, PositionAnalysis>;
   classifications: Record<number, MoveClassification>;
   targetDepthPlies: number;
+  accountUsername?: string | null;
 }): GameCoachProfile | null {
-  const { game, plies, analyses, classifications, targetDepthPlies } = params;
+  const { game, plies, analyses, classifications, targetDepthPlies, accountUsername } = params;
+  const effectiveSide =
+    (accountUsername && getGamePerspectiveForAccount(game, accountUsername)) ||
+    game.playedAs;
   const grade = computePlayerGameGrade({
     plies,
     classifications,
-    side: game.playedAs,
+    side: effectiveSide,
     targetDepthPlies,
   });
   if (!grade || grade.moveCount < 2) return null;
 
   const won =
-    (game.result === '1-0' && game.playedAs === 'white') ||
-    (game.result === '0-1' && game.playedAs === 'black');
+    (game.result === '1-0' && effectiveSide === 'white') ||
+    (game.result === '0-1' && effectiveSide === 'black');
   const lost =
-    (game.result === '1-0' && game.playedAs === 'black') ||
-    (game.result === '0-1' && game.playedAs === 'white');
+    (game.result === '1-0' && effectiveSide === 'black') ||
+    (game.result === '0-1' && effectiveSide === 'white');
   const outcome: 'win' | 'loss' | 'draw' = won ? 'win' : lost ? 'loss' : 'draw';
 
   const phaseErrors = { opening: 0, middlegame: 0, endgame: 0 };
@@ -217,7 +311,7 @@ export function buildGameCoachProfile(params: {
 
   for (let i = 1; i < plies.length; i++) {
     const mover: 'white' | 'black' = i % 2 === 1 ? 'white' : 'black';
-    if (mover !== game.playedAs) continue;
+    if (mover !== effectiveSide) continue;
     const curr = plies[i];
     const before = plies[i - 1];
     const beforeA = analyses[i - 1];
@@ -236,9 +330,11 @@ export function buildGameCoachProfile(params: {
         phaseErrors[phase] += 1;
       }
 
-      const betterMoveSan = beforeA.bestMove
-        ? uciMoveToSan(before.fen, beforeA.bestMove)
+      const betterMoveUci = beforeA.bestMove ?? null;
+      const betterMoveSan = betterMoveUci
+        ? uciMoveToSan(before.fen, betterMoveUci)
         : null;
+      const refutationUci = afterA.pv?.[0] ?? afterA.bestMove ?? null;
       const refutationLineSan = uciPvToSan(curr.fen, afterA.pv, 4);
       const tags = detectMistakeTags({
         beforeFen: before.fen,
@@ -258,7 +354,12 @@ export function buildGameCoachProfile(params: {
         winLoss: Math.round(cls.winLoss * 10) / 10,
         evalBefore: formatEval(beforeA.eval),
         evalAfter: formatEval(afterA.eval),
+        beforeFen: before.fen,
+        afterFen: curr.fen,
+        playedUci: curr.uci,
+        betterMoveUci,
         betterMoveSan,
+        refutationUci,
         refutationLineSan,
         tags,
       });
@@ -272,9 +373,10 @@ export function buildGameCoachProfile(params: {
 
   return {
     gameId: game.id,
+    accountUsername: accountUsername?.trim() || (effectiveSide === 'white' ? game.white : game.black),
     white: game.white,
     black: game.black,
-    playedAs: game.playedAs,
+    playedAs: effectiveSide,
     result: game.result,
     outcome,
     moveCount: game.moveCount,
@@ -305,13 +407,34 @@ export function saveCoachProfile(
   profile: GameCoachProfile,
 ): Record<string, GameCoachProfile> {
   const existing = loadCoachProfiles();
-  const next = { ...existing, [profile.gameId]: profile };
+  const key = getProfileStorageKey(profile.gameId, profile.accountUsername);
+  const next = { ...existing, [key]: profile };
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
     // ignore quota errors
   }
   return next;
+}
+
+export function findProfileForAccountGame(
+  profilesMap: Record<string, GameCoachProfile>,
+  gameId: string,
+  accountUsername: string | null,
+): GameCoachProfile | undefined {
+  if (accountUsername) {
+    const keyed = profilesMap[getProfileStorageKey(gameId, accountUsername)];
+    if (keyed) return keyed;
+  }
+  // Fallback for legacy unkeyed profiles if account matches
+  const legacy = profilesMap[gameId];
+  if (legacy) {
+    if (!accountUsername) return legacy;
+    const target = normalizeAccountKey(accountUsername);
+    const owner = legacy.playedAs === 'white' ? legacy.white : legacy.black;
+    if (owner.trim().toLowerCase() === target) return legacy;
+  }
+  return undefined;
 }
 
 export interface AggregatedCoachStats {

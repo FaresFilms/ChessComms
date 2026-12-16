@@ -118,6 +118,7 @@ export function App() {
       return null;
     }
   });
+  const [initialAnalyzePly, setInitialAnalyzePly] = useState<number | null>(null);
   const [urlInput, setUrlInput] = useState('');
   const [mode, setMode] = useState<'lichess' | 'local' | 'practice' | 'analyze' | 'coach'>(() => {
     try {
@@ -1517,6 +1518,7 @@ export function App() {
       {mode === 'analyze' ? (
         <GameAnalysisView
           initialGameId={initialAnalyzeGameId}
+          initialPly={initialAnalyzePly}
           aiModel={aiModel}
           onChangeAiModel={updateAiModel}
           gradingSettings={gradingSettings}
@@ -1529,8 +1531,9 @@ export function App() {
           aiModel={aiModel}
           onChangeAiModel={updateAiModel}
           gradingSettings={gradingSettings}
-          onOpenGameInAnalyze={(gid) => {
+          onOpenGameInAnalyze={(gid, ply) => {
             setInitialAnalyzeGameId(gid);
+            setInitialAnalyzePly(typeof ply === 'number' ? ply : null);
             setMode('analyze');
           }}
         />

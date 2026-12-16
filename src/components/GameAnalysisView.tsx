@@ -74,6 +74,7 @@ type AnalysisSidebarTab = 'moves' | 'lessons' | 'chat';
 
 interface GameAnalysisViewProps {
   initialGameId: string | null;
+  initialPly?: number | null;
   aiModel: AiCoachModel;
   onChangeAiModel: (next: AiCoachModel) => void;
   gradingSettings: GradingSettings;
@@ -84,6 +85,7 @@ interface GameAnalysisViewProps {
 
 export function GameAnalysisView({
   initialGameId,
+  initialPly = null,
   aiModel,
   onChangeAiModel,
   gradingSettings,
@@ -129,6 +131,17 @@ export function GameAnalysisView({
 
   const engineRef = useRef<StockfishManager | null>(null);
   const initialDepthRef = useRef(targetDepthPlies);
+  const pendingInitialPlyRef = useRef<{ gameId: string; ply: number } | null>(
+    initialGameId && typeof initialPly === 'number'
+      ? { gameId: initialGameId, ply: initialPly }
+      : null,
+  );
+
+  useEffect(() => {
+    if (initialGameId && typeof initialPly === 'number') {
+      pendingInitialPlyRef.current = { gameId: initialGameId, ply: initialPly };
+    }
+  }, [initialGameId, initialPly]);
   const prevSoundViewRef = useRef<{
     gameId: string | null;
     ply: number;
@@ -205,7 +218,15 @@ export function GameAnalysisView({
       setAnalyses({});
       setAnalyzingPly(null);
       setPlies(parsedPlies);
-      setViewPly(parsedPlies.length > 1 ? 1 : 0);
+      let startPly = parsedPlies.length > 1 ? 1 : 0;
+      if (pendingInitialPlyRef.current?.gameId === selectedGame.id) {
+        startPly = Math.max(
+          0,
+          Math.min(parsedPlies.length - 1, pendingInitialPlyRef.current.ply),
+        );
+        pendingInitialPlyRef.current = null;
+      }
+      setViewPly(startPly);
       engineRef.current?.reset();
       engineRef.current?.syncPositions(parsedPlies);
     } catch {

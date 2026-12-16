@@ -62,6 +62,24 @@ export interface CoachChatTurn {
   content: string;
 }
 
+export interface CoachBoardAnnotation {
+  type: 'arrow' | 'circle';
+  from: string;
+  to?: string;
+  color: 'red' | 'green' | 'yellow' | 'blue' | 'orange';
+}
+
+export interface CoachVisualDemo {
+  gameId: string;
+  opponent: string;
+  moveNumber: number;
+  ply: number;
+  title: string;
+  caption: string;
+  showStage: 'before' | 'after' | 'animate';
+  annotations: CoachBoardAnnotation[];
+}
+
 export interface PersonalCoachHabit {
   title: string;
   frequency: string;
@@ -74,6 +92,12 @@ export interface PersonalCoachHabit {
     title: string;
     sourceUrl: string;
   } | null;
+  visualDemos?: CoachVisualDemo[];
+}
+
+export interface PersonalCoachChatResponse {
+  answer: string;
+  visualDemos: CoachVisualDemo[];
 }
 
 export interface PersonalCoachReport {
@@ -376,7 +400,7 @@ export async function askPersonalCoachChat(params: {
   question: string;
   history: CoachChatTurn[];
   signal?: AbortSignal;
-}): Promise<string | null> {
+}): Promise<PersonalCoachChatResponse | null> {
   const { signal, ...payload } = params;
   try {
     const res = await fetch('/api/personal-coach-chat', {
@@ -386,9 +410,17 @@ export async function askPersonalCoachChat(params: {
       signal,
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as { answer?: unknown };
+    const data = (await res.json()) as {
+      answer?: unknown;
+      visualDemos?: unknown;
+    };
     if (typeof data.answer !== 'string' || !data.answer.trim()) return null;
-    return data.answer.trim();
+    return {
+      answer: data.answer.trim(),
+      visualDemos: Array.isArray(data.visualDemos)
+        ? (data.visualDemos as CoachVisualDemo[])
+        : [],
+    };
   } catch {
     return null;
   }
