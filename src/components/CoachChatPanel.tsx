@@ -12,7 +12,12 @@ import {
   type AiCoachModel,
   type CoachChatTurn,
 } from '../analysis/aiCommentary';
-import type { PlyRecord } from '../types';
+import { formatEval } from '../analysis/classify';
+import type {
+  MoveClassification,
+  PlyRecord,
+  PositionAnalysis,
+} from '../types';
 
 export interface CoachChatMessage {
   id: string;
@@ -26,10 +31,10 @@ export interface CoachChatMessage {
 const sessionChatStore = new Map<string, CoachChatMessage[]>();
 
 const STARTER_PROMPTS = [
-  'What should my plan be in this exact position?',
-  'Nothing is happening right now—how do I build up safely?',
-  'I keep getting stuck in layouts like this—how do I get out of trouble?',
-  'What threats or undefended pieces do I need to watch out for right now?',
+  'Where did this game really turn, and what was my biggest mistake overall?',
+  'How did I play the opening in this game, and what should I do differently next time?',
+  'Looking at the current position on the board—what should my plan be right now?',
+  'Nothing is happening here—how do I build up safely without blundering?',
 ];
 
 interface CoachChatPanelProps {
@@ -38,12 +43,50 @@ interface CoachChatPanelProps {
   fen: string;
   ply: number;
   plies: PlyRecord[];
+  analyses?: Record<number, PositionAnalysis>;
+  classifications?: Record<number, MoveClassification>;
+  whiteName?: string;
+  blackName?: string;
+  result?: string;
+  estimatedElo?: number | null;
+  whiteAccuracy?: number | null;
+  blackAccuracy?: number | null;
   playedAs: 'white' | 'black';
   evalText: string;
   bestMoveSan: string | null;
   bestLineSan: string | null;
   lookaheadMoves: number | null;
   onSelectPly?: (ply: number) => void;
+}
+
+function buildFullGameAnnotated(
+  plies: PlyRecord[],
+  analyses?: Record<number, PositionAnalysis>,
+  classifications?: Record<number, MoveClassification>,
+): string {
+  if (plies.length <= 1) return '';
+  const parts: string[] = [];
+  for (let i = 1; i < plies.length; i++) {
+    const rec = plies[i];
+    if (!rec?.san) continue;
+    const moveNum = Math.floor((i - 1) / 2) + 1;
+    const prefix = i % 2 === 1 ? `${moveNum}. ` : `${moveNum}... `;
+    const cls = classifications?.[rec.ply];
+    const evalAfter = analyses?.[rec.ply]?.eval;
+    let tag = '';
+    if (
+      cls &&
+      (cls.rating === 'blunder' ||
+        cls.rating === 'mistake' ||
+        cls.rating === 'inaccuracy')
+    ) {
+      tag = ` [${cls.rating.toUpperCase()} ${formatEval(evalAfter)}]`;
+    } else if (cls?.rating === 'best' && evalAfter) {
+      tag = ` [best ${formatEval(evalAfter)}]`;
+    }
+    parts.push(`${prefix}${rec.san}${tag}`);
+  }
+  return parts.join(' ');
 }
 
 function buildRecentMovesString(plies: PlyRecord[], upToPly: number): string {
@@ -71,6 +114,14 @@ export function CoachChatPanel({
   fen,
   ply,
   plies,
+  analyses,
+  classifications,
+  whiteName,
+  blackName,
+  result,
+  estimatedElo,
+  whiteAccuracy,
+  blackAccuracy,
   playedAs,
   evalText,
   bestMoveSan,
@@ -147,6 +198,8 @@ export function CoachChatPanel({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    const fullGameAnnotated = buildFullGameAnnotated(plies, analyses, classifications);
+
     const answer = await askCoachChat({
       model: aiModel,
       fen,
@@ -155,6 +208,13 @@ export function CoachChatPanel({
       lastMoveSan,
       sideToMove,
       playedAs,
+      whiteName,
+      blackName,
+      result,
+      estimatedElo: estimatedElo ?? null,
+      whiteAccuracy: whiteAccuracy ?? null,
+      blackAccuracy: blackAccuracy ?? null,
+      fullGameAnnotated,
       evalText,
       bestMoveSan,
       bestLineSan,
@@ -227,8 +287,8 @@ export function CoachChatPanel({
       <div className="coach-chat-context-pill">
         <Compass size={13} />
         <span>
-          Position: <strong>{currentMoveLabel}</strong> •{' '}
-          {sideToMove === 'white' ? 'White' : 'Black'} to move • Eval {evalText}
+          <strong>Full Game ({Math.max(0, Math.ceil((plies.length - 1) / 2))} moves)</strong> +{' '}
+          <strong>{currentMoveLabel}</strong> • Eval {evalText}
         </span>
       </div>
 
@@ -236,8 +296,8 @@ export function CoachChatPanel({
         {messages.length === 0 ? (
           <div className="coach-chat-empty">
             <p className="coach-chat-empty-lead">
-              Step to any turn on the board and ask DeepSeek anything about this exact
-              layout—plans, threats, or how to build up when nothing is happening:
+              DeepSeek sees your <strong>entire game</strong> (all moves &amp; blunders), the
+              current board position, and all 10 GothamChess Slowrun episodes. Ask anything:
             </p>
             <div className="coach-chat-starters">
               {STARTER_PROMPTS.map((prompt) => (
@@ -305,7 +365,7 @@ export function CoachChatPanel({
           className="url-input coach-chat-input"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder={`Ask about ${currentMoveLabel} (e.g. "What do I do here?")`}
+          placeholder="Ask about the whole game or this turn (e.g. 'Where did I go wrong?')"
           disabled={loading}
         />
         <button

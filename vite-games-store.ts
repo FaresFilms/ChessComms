@@ -544,7 +544,7 @@ export function gamesStorePlugin(): Plugin {
 
           const rawGames = (monthJson.games ?? [])
             .filter((g) => g.rules === 'chess' && typeof g.pgn === 'string' && g.pgn.trim())
-            .slice(-10)
+            .slice(-25)
             .reverse();
 
           let importedCount = 0;

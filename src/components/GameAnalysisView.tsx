@@ -31,6 +31,7 @@ import {
 import { uciMoveToSan, uciPvToSan } from '../analysis/chessHelpers';
 import { classifyMove, formatEval } from '../analysis/classify';
 import { COACH_LESSONS, SLOWRUN_SOURCES } from '../analysis/coachLessons';
+import { buildGameCoachProfile, saveCoachProfile } from '../analysis/coachMemory';
 import {
   generateMoveCommentary,
   getWalkthroughBoardState,
@@ -366,7 +367,7 @@ export function GameAnalysisView({
   const userGrade =
     selectedGame?.playedAs === 'black' ? blackGrade : whiteGrade;
 
-  // Save per-game Elo grade into localStorage once full analysis completes
+  // Save per-game Elo grade + Personal Coach mistake profile once full analysis completes
   useEffect(() => {
     if (!allAnalyzed || !selectedGame || !userGrade || userGrade.moveCount < 2) return;
     setStoredGrades((prev) => {
@@ -374,7 +375,17 @@ export function GameAnalysisView({
       if (curr && curr.elo === userGrade.elo) return prev;
       return saveStoredGameGrade(selectedGame.id, userGrade);
     });
-  }, [allAnalyzed, selectedGame, userGrade]);
+    const profile = buildGameCoachProfile({
+      game: selectedGame,
+      plies,
+      analyses,
+      classifications,
+      targetDepthPlies,
+    });
+    if (profile) {
+      saveCoachProfile(profile);
+    }
+  }, [allAnalyzed, selectedGame, userGrade, plies, analyses, classifications, targetDepthPlies]);
 
   const selectedCommentary = useMemo(() => {
     const targetPly = walkthrough ? walkthrough.targetPly : viewPly;
@@ -748,7 +759,7 @@ export function GameAnalysisView({
                 />
                 <button type="submit" className="btn btn-primary btn-sm" disabled={importing}>
                   <Download size={14} />
-                  <span>{importing ? 'Importing...' : 'Fetch Last 10'}</span>
+                  <span>{importing ? 'Importing...' : 'Fetch Last 25'}</span>
                 </button>
               </div>
             </form>
@@ -954,7 +965,7 @@ export function GameAnalysisView({
                       setGameReview(null);
                     }}
                   >
-                    V4.1 Flash
+                    V4.1 1214
                   </button>
                   <button
                     type="button"
@@ -1183,6 +1194,14 @@ export function GameAnalysisView({
                 fen={boardDisplay.fen}
                 ply={viewPly}
                 plies={plies}
+                analyses={analyses}
+                classifications={classifications}
+                whiteName={selectedGame.white}
+                blackName={selectedGame.black}
+                result={selectedGame.result}
+                estimatedElo={userGrade?.elo ?? null}
+                whiteAccuracy={whiteGrade?.accuracy ?? null}
+                blackAccuracy={blackGrade?.accuracy ?? null}
                 playedAs={selectedGame.playedAs}
                 evalText={formatEval(activeAnalysis?.eval)}
                 bestMoveSan={chatBestMoveSan}

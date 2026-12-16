@@ -108,11 +108,33 @@ interface CoachChatRequestBody {
   lastMoveSan?: string | null;
   sideToMove?: string;
   playedAs?: string;
+  whiteName?: string;
+  blackName?: string;
+  result?: string;
+  estimatedElo?: number | null;
+  whiteAccuracy?: number | null;
+  blackAccuracy?: number | null;
+  fullGameAnnotated?: string;
   evalText?: string;
   bestMoveSan?: string | null;
   bestLineSan?: string | null;
   recentMovesSan?: string;
   lookaheadMoves?: number | null;
+  question?: string;
+  history?: CoachChatTurn[];
+}
+
+interface PersonalCoachRequestBody {
+  model?: string;
+  statsSummary?: string;
+  gamesDigest?: string;
+}
+
+interface PersonalCoachChatRequestBody {
+  model?: string;
+  statsSummary?: string;
+  gamesDigest?: string;
+  reportSummary?: string;
   question?: string;
   history?: CoachChatTurn[];
 }
@@ -760,16 +782,46 @@ Strict rules (CRITICAL):
   "lessonsApplied": [{"id": "exact-lesson-id", "takeaway": "..."}]
 }`;
 
-const COACH_CHAT_SYSTEM_PROMPT = `You are a patient, concrete, beginner-friendly personal chess tutor answering the player's question about the EXACT board position they are currently viewing.
+const COACH_CHAT_SYSTEM_PROMPT = `You are a patient, concrete, beginner-friendly personal chess coach chatting with the player about their FULL GAME (from move 1 to the end) as well as the specific turn they are currently viewing on the board.
 Strict grounding & teaching rules:
-1. Treat the VERIFIED BOARD FACT SHEET as absolute truth. NEVER mention any piece on a square where it does not exist in the Fact Sheet.
-2. Answer the player's specific question directly and practically in plain, easy-to-follow English (no grandmaster jargon without explaining what it means mechanically).
-3. If the player asks "What do I do here?", "How do I get out of this position?", or "What do I do when nothing is happening / how do I build up?":
-   - Give 1-2 concrete, doable steps grounded in the current board (e.g., which specific piece is passive or endangered, which safe square improves it, whether the king needs to castle, or how to prepare a pawn break), referencing Stockfish's short continuation so they have an actionable plan within 1-2 moves.
-   - Explain WHY each step works mechanically (what it defends, attacks, unblocks, or prevents).
-4. Keep your answer focused and readable (2-5 short paragraphs or bullet points, ~60-170 words).
-5. Respond ONLY with a valid JSON object matching this exact format:
+1. You have BOTH the FULL ANNOTATED GAME (every move, rating, and eval swing) AND the VERIFIED BOARD FACT SHEET for the currently viewed turn.
+2. Treat the Verified Board Fact Sheet and the Full Annotated Game as absolute truth. NEVER invent moves, pieces, or squares that do not exist in the data.
+3. Answer whatever the student asks directly—whether it is about the whole game ("Where did I lose control?", "How was my opening?", "What mistakes did I repeat in this game?") OR about the exact turn currently on the board ("What do I do here?", "Nothing is happening—how do I build up safely?").
+4. Reference GothamChess's Slowrun lessons when relevant (citing the episode number & principle naturally) and explain chess mechanics step-by-step in plain English (never vague advice like "play better" or "be careful").
+5. Keep your answer focused, concrete, and readable (2-5 short paragraphs or bullet points, ~70-200 words).
+6. Respond ONLY with a valid JSON object matching this exact format:
 {"answer": "Your grounded, concrete coaching response."}`;
+
+const PERSONAL_COACH_SYSTEM_PROMPT = `You are the student's dedicated Personal Chess Coach reviewing ALL of their recent games together, their recurring mistakes across games, their performance by game phase (opening/middlegame/endgame), and GothamChess's 10-episode Slowrun curriculum.
+Strict rules (CRITICAL):
+1. Stay 100% grounded in the provided cross-game statistics and exact game/move records. NEVER invent games, opponents, or move numbers not present in the input.
+2. Identify the SPECIFIC patterns and bad habits this student REPEATS across multiple games (e.g., leaving minor pieces undefended, bringing the queen out early, failing to castle before move 10, missing simple captures, walking into knight forks, etc.).
+3. NEVER write vague fluff like "try to play better" or "pay more attention". Every habit MUST cite concrete games & move numbers from the student's history, explain the exact chess mechanic in beginner terms, and give a specific, actionable fix.
+4. Connect each recurring habit to the best matching GothamChess Slowrun lesson from the provided list by its exact [id] when relevant (otherwise null).
+5. Respond ONLY with valid JSON matching this exact structure:
+{
+  "overallDiagnosis": "2-4 honest, encouraging sentences diagnosing their current Elo level, biggest bottleneck across games, and biggest opportunity to jump 200+ Elo.",
+  "recurringHabits": [
+    {
+      "title": "Specific recurring habit title",
+      "frequency": "e.g. Happened in 5 of 8 games",
+      "examples": ["vs Opponent (Move 12): ...", "vs Opponent2 (Move 7): ..."],
+      "whyItHurts": "1-2 clear sentences explaining the mechanical consequence on the board.",
+      "concreteFix": "1-2 concrete step-by-step habits to do before moving next time.",
+      "slowrunLessonId": "exact-lesson-id or null"
+    }
+  ],
+  "strengths": ["Concrete strength observed in their games", "..."],
+  "nextFiveGamesChecklist": ["Rule 1 to check before every move", "Rule 2", "Rule 3"]
+}`;
+
+const PERSONAL_COACH_CHAT_SYSTEM_PROMPT = `You are the student's Personal Chess Coach with full memory of ALL their analyzed games, recurring mistakes across games, Elo trend, and all 10 episodes of GothamChess's Slowrun series.
+Strict rules:
+1. Stay 100% grounded in the provided player history, game digests, and GothamChess Slowrun lessons. Never invent games or stats.
+2. Give direct, concrete, mechanical, beginner-friendly coaching—citing their real games/opponents/moves and exact Slowrun episodes when helpful.
+3. Keep answers clear, structured, and encouraging (2-5 short paragraphs or bullets).
+4. Respond ONLY with valid JSON:
+{"answer": "Your grounded personal coaching response."}`;
 
 const HINT_SYSTEM_PROMPT = `You are a Socratic chess coach giving the player a subtle nudge BEFORE they move.
 Strict rules:
@@ -1263,18 +1315,32 @@ export function aiCommentaryPlugin(): Plugin {
             : 'Starting / current board position';
 
         const userPrompt = [
+          `Game: White ${body.whiteName ?? 'White'} vs Black ${body.blackName ?? 'Black'} (Result: ${body.result ?? '*'})`,
           `Student is playing / reviewing from: ${playedAs}'s perspective`,
-          `Position context: ${moveContextLabel} (${sideToMove} to move next)`,
-          body.recentMovesSan ? `Recent moves leading here: ${body.recentMovesSan}` : null,
-          body.evalText ? `Stockfish evaluation (White perspective): ${body.evalText}` : null,
+          typeof body.estimatedElo === 'number'
+            ? `Student's estimated Game Elo: ~${body.estimatedElo} Elo`
+            : null,
+          body.whiteAccuracy !== null && body.whiteAccuracy !== undefined
+            ? `Accuracy: White ${body.whiteAccuracy.toFixed(1)}% | Black ${body.blackAccuracy !== null && body.blackAccuracy !== undefined ? `${body.blackAccuracy.toFixed(1)}%` : '?'}`
+            : null,
+          `Currently viewed turn on board: ${moveContextLabel} (${sideToMove} to move next)`,
+          body.evalText ? `Eval at viewed turn (White perspective): ${body.evalText}` : null,
           typeof body.lookaheadMoves === 'number'
             ? `Student lookahead horizon: ${body.lookaheadMoves} moves ahead (explain plans simply within ${body.lookaheadMoves} moves)`
             : null,
+          body.fullGameAnnotated
+            ? `\n=== FULL ANNOTATED GAME (MOVE 1 TO END) ===\n${body.fullGameAnnotated.slice(0, 6500)}`
+            : body.recentMovesSan
+              ? `Recent moves leading here: ${body.recentMovesSan}`
+              : null,
           '',
-          '=== VERIFIED BOARD FACT SHEET (CURRENT POSITION) ===',
+          '=== VERIFIED BOARD FACT SHEET (CURRENTLY VIEWED TURN) ===',
           boardFact,
-          bestMoveSan ? `Stockfish top move for ${sideToMove}: ${bestMoveSan}` : null,
-          annotatedBest ? `Stockfish short continuation:\n${annotatedBest}` : null,
+          bestMoveSan ? `Stockfish top move for ${sideToMove} here: ${bestMoveSan}` : null,
+          annotatedBest ? `Stockfish short continuation here:\n${annotatedBest}` : null,
+          '',
+          '=== GOTHAMCHESS SLOWRUN LESSONS (EPISODES 1-10) ===',
+          formatLessonsForPrompt(),
           priorTranscript ? `\n=== PRIOR CONVERSATION ===\n${priorTranscript}` : null,
           '',
           `=== STUDENT'S QUESTION ===\n${question}`,
@@ -1325,6 +1391,212 @@ export function aiCommentaryPlugin(): Plugin {
         const msg = err instanceof Error ? err.message : 'Coach chat error';
         console.warn(`[ai-coach-chat] ${msg}`);
         sendJson(res, 502, { error: 'Coach chat unavailable' });
+      }
+    });
+
+    server.middlewares.use('/api/personal-coach', async (req, res, next) => {
+      const pathOnly = (req.url || '/').split('?')[0];
+      if (req.method !== 'POST' || (pathOnly !== '/' && pathOnly !== '')) {
+        next();
+        return;
+      }
+
+      const apiKey = getDeepSeekApiKey();
+      if (!apiKey) {
+        sendJson(res, 503, { error: 'DEEPSEEK_API_KEY not configured' });
+        return;
+      }
+
+      try {
+        const body = await readJsonBody<PersonalCoachRequestBody>(req);
+        const statsSummary =
+          typeof body.statsSummary === 'string' ? body.statsSummary.trim() : '';
+        const gamesDigest =
+          typeof body.gamesDigest === 'string' ? body.gamesDigest.trim() : '';
+
+        if (!statsSummary && !gamesDigest) {
+          sendJson(res, 400, { error: 'Game history data is required' });
+          return;
+        }
+
+        const model = resolveModel(body.model);
+        const userPrompt = [
+          '=== STUDENT CROSS-GAME PERFORMANCE SUMMARY ===',
+          statsSummary,
+          '',
+          '=== DETAILED MISTAKES ACROSS ALL ANALYZED GAMES ===',
+          gamesDigest.slice(0, 14000),
+          '',
+          '=== GOTHAMCHESS SLOWRUN CURRICULUM (EPISODES 1-10) ===',
+          formatLessonsForPrompt(),
+        ].join('\n');
+
+        const parsed = await callDeepSeekJson({
+          apiKey,
+          model,
+          systemPrompt: PERSONAL_COACH_SYSTEM_PROMPT,
+          userPrompt,
+          flashMaxTokens: 5000,
+          proMaxTokens: 8192,
+        });
+
+        if (
+          !parsed ||
+          typeof parsed.overallDiagnosis !== 'string' ||
+          !parsed.overallDiagnosis.trim()
+        ) {
+          sendJson(res, 502, { error: 'Personal Coach report unavailable' });
+          return;
+        }
+
+        const rawHabits = Array.isArray(parsed.recurringHabits)
+          ? parsed.recurringHabits
+          : [];
+        const recurringHabits = rawHabits
+          .map((item) => {
+            if (!item || typeof item !== 'object') return null;
+            const rec = item as Record<string, unknown>;
+            const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+            const concreteFix =
+              typeof rec.concreteFix === 'string' ? rec.concreteFix.trim() : '';
+            if (!title || !concreteFix) return null;
+            const lesson =
+              typeof rec.slowrunLessonId === 'string'
+                ? findLessonById(rec.slowrunLessonId)
+                : null;
+            return {
+              title,
+              frequency:
+                typeof rec.frequency === 'string' ? rec.frequency.trim() : 'Recurring pattern',
+              examples: Array.isArray(rec.examples)
+                ? rec.examples
+                    .filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
+                    .map((e) => e.trim())
+                    .slice(0, 5)
+                : [],
+              whyItHurts:
+                typeof rec.whyItHurts === 'string' ? rec.whyItHurts.trim() : '',
+              concreteFix,
+              slowrunLesson: lesson
+                ? {
+                    id: lesson.id,
+                    episode: lesson.episode,
+                    title: lesson.title,
+                    sourceUrl: lesson.sourceUrl,
+                  }
+                : null,
+            };
+          })
+          .filter((h) => h !== null)
+          .slice(0, 5);
+
+        const strengths = Array.isArray(parsed.strengths)
+          ? parsed.strengths
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim())
+              .slice(0, 4)
+          : [];
+
+        const nextFiveGamesChecklist = Array.isArray(parsed.nextFiveGamesChecklist)
+          ? parsed.nextFiveGamesChecklist
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim())
+              .slice(0, 5)
+          : [];
+
+        sendJson(res, 200, {
+          overallDiagnosis: parsed.overallDiagnosis.trim(),
+          recurringHabits,
+          strengths,
+          nextFiveGamesChecklist,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Personal Coach error';
+        console.warn(`[ai-personal-coach] ${msg}`);
+        sendJson(res, 502, { error: 'Personal Coach report unavailable' });
+      }
+    });
+
+    server.middlewares.use('/api/personal-coach-chat', async (req, res, next) => {
+      const pathOnly = (req.url || '/').split('?')[0];
+      if (req.method !== 'POST' || (pathOnly !== '/' && pathOnly !== '')) {
+        next();
+        return;
+      }
+
+      const apiKey = getDeepSeekApiKey();
+      if (!apiKey) {
+        sendJson(res, 503, { error: 'DEEPSEEK_API_KEY not configured' });
+        return;
+      }
+
+      try {
+        const body = await readJsonBody<PersonalCoachChatRequestBody>(req);
+        const question =
+          typeof body.question === 'string' ? body.question.trim().slice(0, 1200) : '';
+        if (!question) {
+          sendJson(res, 400, { error: 'Question is required' });
+          return;
+        }
+
+        const model = resolveModel(body.model);
+        const priorTurns = Array.isArray(body.history)
+          ? body.history
+              .filter(
+                (t): t is CoachChatTurn =>
+                  Boolean(t) &&
+                  (t.role === 'user' || t.role === 'assistant') &&
+                  typeof t.content === 'string' &&
+                  t.content.trim().length > 0,
+              )
+              .slice(-6)
+          : [];
+        const priorTranscript =
+          priorTurns.length > 0
+            ? priorTurns
+                .map((t) => `${t.role === 'user' ? 'Student' : 'Coach'}: ${t.content.trim()}`)
+                .join('\n\n')
+            : null;
+
+        const userPrompt = [
+          body.statsSummary
+            ? `=== STUDENT OVERALL STATS ===\n${body.statsSummary}`
+            : null,
+          body.gamesDigest
+            ? `\n=== STUDENT ANALYZED GAMES & MISTAKES ===\n${body.gamesDigest.slice(0, 12000)}`
+            : null,
+          body.reportSummary
+            ? `\n=== LATEST PERSONAL COACH DIAGNOSIS ===\n${body.reportSummary}`
+            : null,
+          '',
+          '=== GOTHAMCHESS SLOWRUN CURRICULUM (EPISODES 1-10) ===',
+          formatLessonsForPrompt(),
+          priorTranscript ? `\n=== PRIOR CONVERSATION ===\n${priorTranscript}` : null,
+          '',
+          `=== STUDENT'S QUESTION ===\n${question}`,
+        ]
+          .filter((x) => x !== null)
+          .join('\n');
+
+        const parsed = await callDeepSeekJson({
+          apiKey,
+          model,
+          systemPrompt: PERSONAL_COACH_CHAT_SYSTEM_PROMPT,
+          userPrompt,
+          flashMaxTokens: 3500,
+          proMaxTokens: 7000,
+        });
+
+        if (!parsed || typeof parsed.answer !== 'string' || !parsed.answer.trim()) {
+          sendJson(res, 502, { error: 'Personal Coach chat unavailable' });
+          return;
+        }
+
+        sendJson(res, 200, { answer: parsed.answer.trim() });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Personal Coach chat error';
+        console.warn(`[ai-personal-coach-chat] ${msg}`);
+        sendJson(res, 502, { error: 'Personal Coach chat unavailable' });
       }
     });
   };

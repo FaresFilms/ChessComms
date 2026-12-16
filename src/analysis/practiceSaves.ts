@@ -6,7 +6,7 @@ export const LAST_MODE_KEY = 'lcc-last-mode';
 
 const MAX_SAVES = 50;
 
-export type AppMode = 'lichess' | 'local' | 'practice' | 'analyze';
+export type AppMode = 'lichess' | 'local' | 'practice' | 'analyze' | 'coach';
 
 export interface SavedPracticeGame {
   id: string;
@@ -78,7 +78,13 @@ export function setActivePracticeSaveId(id: string | null): void {
 export function getLastAppMode(): AppMode | null {
   try {
     const val = window.localStorage.getItem(LAST_MODE_KEY);
-    if (val === 'lichess' || val === 'local' || val === 'practice' || val === 'analyze') {
+    if (
+      val === 'lichess' ||
+      val === 'local' ||
+      val === 'practice' ||
+      val === 'analyze' ||
+      val === 'coach'
+    ) {
       return val;
     }
     return null;

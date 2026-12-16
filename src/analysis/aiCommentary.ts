@@ -3,7 +3,7 @@ import type { MoveCommentary } from './commentary';
 export type AiCoachModel = 'deepseek-flash' | 'deepseek-v4-pro';
 
 export const AI_MODEL_LABELS: Record<AiCoachModel, string> = {
-  'deepseek-flash': 'V4.1 Flash',
+  'deepseek-flash': 'V4.1 1214',
   'deepseek-v4-pro': 'V4 Pro',
 };
 
@@ -60,6 +60,27 @@ export interface AiGameReviewResult {
 export interface CoachChatTurn {
   role: 'user' | 'assistant';
   content: string;
+}
+
+export interface PersonalCoachHabit {
+  title: string;
+  frequency: string;
+  examples: string[];
+  whyItHurts: string;
+  concreteFix: string;
+  slowrunLesson?: {
+    id: string;
+    episode: number;
+    title: string;
+    sourceUrl: string;
+  } | null;
+}
+
+export interface PersonalCoachReport {
+  overallDiagnosis: string;
+  recurringHabits: PersonalCoachHabit[];
+  strengths: string[];
+  nextFiveGamesChecklist: string[];
 }
 
 const aiCache = new Map<string, AiCommentaryResult>();
@@ -285,6 +306,13 @@ export async function askCoachChat(params: {
   lastMoveSan: string | null;
   sideToMove: 'white' | 'black';
   playedAs: 'white' | 'black';
+  whiteName?: string;
+  blackName?: string;
+  result?: string;
+  estimatedElo?: number | null;
+  whiteAccuracy?: number | null;
+  blackAccuracy?: number | null;
+  fullGameAnnotated?: string;
   evalText: string;
   bestMoveSan: string | null;
   bestLineSan: string | null;
@@ -297,6 +325,61 @@ export async function askCoachChat(params: {
   const { signal, ...payload } = params;
   try {
     const res = await fetch('/api/coach-chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { answer?: unknown };
+    if (typeof data.answer !== 'string' || !data.answer.trim()) return null;
+    return data.answer.trim();
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPersonalCoachReport(params: {
+  model: AiCoachModel;
+  statsSummary: string;
+  gamesDigest: string;
+}): Promise<PersonalCoachReport | null> {
+  try {
+    const res = await fetch('/api/personal-coach', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<PersonalCoachReport>;
+    if (typeof data.overallDiagnosis !== 'string' || !data.overallDiagnosis.trim()) {
+      return null;
+    }
+    return {
+      overallDiagnosis: data.overallDiagnosis.trim(),
+      recurringHabits: Array.isArray(data.recurringHabits) ? data.recurringHabits : [],
+      strengths: Array.isArray(data.strengths) ? data.strengths : [],
+      nextFiveGamesChecklist: Array.isArray(data.nextFiveGamesChecklist)
+        ? data.nextFiveGamesChecklist
+        : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function askPersonalCoachChat(params: {
+  model: AiCoachModel;
+  statsSummary: string;
+  gamesDigest: string;
+  reportSummary?: string;
+  question: string;
+  history: CoachChatTurn[];
+  signal?: AbortSignal;
+}): Promise<string | null> {
+  const { signal, ...payload } = params;
+  try {
+    const res = await fetch('/api/personal-coach-chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

@@ -893,7 +893,7 @@ export function MobilePracticeView() {
 
             <div className="practice-elo-row">
               <span className="practice-elo-label">
-                AI Coach: <strong>{aiModel === 'deepseek-v4-pro' ? 'V4 Pro' : 'V4.1 Flash'}</strong>
+                AI Coach: <strong>{aiModel === 'deepseek-v4-pro' ? 'V4 Pro' : 'V4.1 1214'}</strong>
               </span>
               <div className="practice-side-toggle">
                 <button
@@ -901,7 +901,7 @@ export function MobilePracticeView() {
                   className={`side-chip ${aiModel === 'deepseek-flash' ? 'side-active' : ''}`}
                   onClick={() => updateAiModel('deepseek-flash')}
                 >
-                  V4.1 Flash
+                  V4.1 1214
                 </button>
                 <button
                   type="button"

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import {
   ArrowLeftRight,
+  Award,
   Bot,
   Check,
   Copy,
@@ -82,6 +83,7 @@ import { EvalGraph } from './components/EvalGraph';
 import { GameAnalysisView } from './components/GameAnalysisView';
 import { GradingHorizonControl } from './components/GradingHorizonControl';
 import { MoveList } from './components/MoveList';
+import { PersonalCoachView } from './components/PersonalCoachView';
 import { PlayerBar } from './components/PlayerBar';
 import { SavedGamesPanel } from './components/SavedGamesPanel';
 import { StockfishBot } from './engine/bot';
@@ -106,7 +108,7 @@ import type {
 } from './types';
 
 export function App() {
-  const [initialAnalyzeGameId] = useState<string | null>(() => {
+  const [initialAnalyzeGameId, setInitialAnalyzeGameId] = useState<string | null>(() => {
     try {
       const fromQuery = new URLSearchParams(window.location.search).get('game');
       if (fromQuery) return fromQuery;
@@ -117,7 +119,7 @@ export function App() {
     }
   });
   const [urlInput, setUrlInput] = useState('');
-  const [mode, setMode] = useState<'lichess' | 'local' | 'practice' | 'analyze'>(() => {
+  const [mode, setMode] = useState<'lichess' | 'local' | 'practice' | 'analyze' | 'coach'>(() => {
     try {
       const p = new URLSearchParams(window.location.search);
       if (
@@ -127,6 +129,7 @@ export function App() {
       ) {
         return 'analyze';
       }
+      if (p.get('tab') === 'coach') return 'coach';
       return getLastAppMode() ?? 'practice';
     } catch {
       return 'practice';
@@ -1409,6 +1412,20 @@ export function App() {
 
           <button
             type="button"
+            className={`nav-tab ${mode === 'coach' ? 'nav-tab-active' : ''}`}
+            onClick={() => {
+              streamRef.current?.stop();
+              localStopRef.current?.();
+              botRef.current?.cancelPending();
+              setMode('coach');
+            }}
+          >
+            <Award size={16} />
+            <span>Personal Coach</span>
+          </button>
+
+          <button
+            type="button"
             className={`nav-tab ${mode === 'lichess' ? 'nav-tab-active' : ''}`}
             onClick={() => {
               localStopRef.current?.();
@@ -1449,7 +1466,7 @@ export function App() {
             </span>
           </button>
 
-          {mode !== 'analyze' && (
+          {mode !== 'analyze' && mode !== 'coach' && (
             <>
               <button
                 type="button"
@@ -1506,6 +1523,16 @@ export function App() {
           onChangeGradingSettings={updateGradingSettings}
           soundEnabled={soundEnabled}
           onToggleSound={toggleSound}
+        />
+      ) : mode === 'coach' ? (
+        <PersonalCoachView
+          aiModel={aiModel}
+          onChangeAiModel={updateAiModel}
+          gradingSettings={gradingSettings}
+          onOpenGameInAnalyze={(gid) => {
+            setInitialAnalyzeGameId(gid);
+            setMode('analyze');
+          }}
         />
       ) : (
       <main className="main-grid">
@@ -1829,7 +1856,7 @@ export function App() {
                       <span className="practice-elo-label">
                         AI Coach:{' '}
                         <strong>
-                          {aiModel === 'deepseek-v4-pro' ? 'V4 Pro' : 'V4.1 Flash'}
+                          {aiModel === 'deepseek-v4-pro' ? 'V4 Pro' : 'V4.1 1214'}
                         </strong>
                       </span>
                       <div className="practice-side-toggle">
@@ -1838,7 +1865,7 @@ export function App() {
                           className={`side-chip ${aiModel === 'deepseek-flash' ? 'side-active' : ''}`}
                           onClick={() => updateAiModel('deepseek-flash')}
                         >
-                          V4.1 Flash
+                          V4.1 1214
                         </button>
                         <button
                           type="button"
@@ -2071,6 +2098,11 @@ export function App() {
                   fen={boardDisplay.fen}
                   ply={viewPly}
                   plies={plies}
+                  analyses={analyses}
+                  classifications={classifications}
+                  whiteName={whitePlayer.name}
+                  blackName={blackPlayer.name}
+                  result={meta?.status ? formatGameResult(meta) : '*'}
                   playedAs={playerColor}
                   evalText={formatEval(activeAnalysis?.eval)}
                   bestMoveSan={liveBestSan}
