@@ -103,6 +103,10 @@ interface CoachChatTurn {
 interface CoachChatRequestBody {
   model?: string;
   fen?: string;
+  beforeFen?: string | null;
+  playedUci?: string | null;
+  betterMoveBeforeSan?: string | null;
+  betterLineBeforeSan?: string | null;
   ply?: number;
   moveNumber?: number;
   lastMoveSan?: string | null;
@@ -540,6 +544,115 @@ function findHallucinations(
   return errors;
 }
 
+function normalizeSanToken(san: string): string {
+  return san.replace(/[+#!?]+$/g, '').trim();
+}
+
+function describeLegalMoves(fen: string, focusFromSquare?: string | null): string {
+  try {
+    const chess = new Chess(fen);
+    const verbose = chess.moves({ verbose: true });
+    if (verbose.length === 0) return 'No legal moves (game over).';
+
+    const byPiece = new Map<string, string[]>();
+    for (const m of verbose) {
+      const label = `${PIECE_NAMES[m.piece] ?? m.piece} on ${m.from}`;
+      const list = byPiece.get(label) ?? [];
+      list.push(m.san);
+      byPiece.set(label, list);
+    }
+
+    const lines: string[] = [];
+    if (focusFromSquare) {
+      const sq = focusFromSquare.toLowerCase();
+      const focusMoves = verbose.filter((m) => m.from === sq).map((m) => m.san);
+      if (focusMoves.length > 0) {
+        const piece = chess.get(sq as Square);
+        const pieceName = piece ? PIECE_NAMES[piece.type] : 'piece';
+        lines.push(
+          `>>> EXACT LEGAL MOVES FOR MOVED ${pieceName.toUpperCase()} ON ${sq}: ${focusMoves.join(', ')}`,
+        );
+      }
+    }
+
+    for (const [label, moves] of byPiece.entries()) {
+      lines.push(`- ${label}: ${moves.join(', ')}`);
+    }
+    return lines.join('\n');
+  } catch {
+    return '';
+  }
+}
+
+function findIllegalMoveMentions(
+  text: string,
+  beforeFen: string,
+  afterFen: string,
+  betterLineSan: string | null,
+  refutationLineSan: string | null,
+  gameHistoryText = '',
+): string[] {
+  const errors: string[] = [];
+  const allowedSans = new Set<string>();
+
+  const collectFromBoard = (b: Chess) => {
+    for (const m of b.moves()) {
+      allowedSans.add(normalizeSanToken(m));
+    }
+  };
+
+  try {
+    collectFromBoard(new Chess(beforeFen));
+  } catch {
+    // ignore
+  }
+  try {
+    collectFromBoard(new Chess(afterFen));
+  } catch {
+    // ignore
+  }
+  for (const b of buildPvBoards(beforeFen, betterLineSan)) {
+    collectFromBoard(b);
+  }
+  for (const b of buildPvBoards(afterFen, refutationLineSan)) {
+    collectFromBoard(b);
+  }
+
+  // Also allow real SAN moves that actually occurred earlier/later in the game transcript
+  const sanRegex =
+    /(?:^|[\s(,"'`])(?:\d+\.{1,3}\s*)?(O-O-O|O-O|[NBRQK][a-h]?[1-8]?x?[a-h][1-8](?:=[NBRQ])?[+#]?|[a-h]x[a-h][1-8](?:=[NBRQ])?[+#]?)(?=[\s.,;:!?)"'`]|$)/g;
+
+  if (gameHistoryText) {
+    for (const m of gameHistoryText.matchAll(sanRegex)) {
+      if (m[1]) allowedSans.add(normalizeSanToken(m[1]));
+    }
+  }
+
+  // Also allow moves from betterLineSan / refutationLineSan directly
+  for (const line of [betterLineSan, refutationLineSan]) {
+    if (!line) continue;
+    for (const tok of line.split(/\s+/)) {
+      const cleaned = normalizeSanToken(tok);
+      if (cleaned) allowedSans.add(cleaned);
+    }
+  }
+
+  const seenIllegal = new Set<string>();
+  for (const m of text.matchAll(sanRegex)) {
+    const rawMove = m[1];
+    if (!rawMove) continue;
+    const norm = normalizeSanToken(rawMove);
+    if (!norm || allowedSans.has(norm)) continue;
+    if (seenIllegal.has(norm)) continue;
+    seenIllegal.add(norm);
+    errors.push(
+      `You suggested "${rawMove}", which is NOT a legal move in this position! ONLY suggest moves that appear in the VERIFIED LEGAL MOVES list.`,
+    );
+  }
+
+  return errors.slice(0, 5);
+}
+
 function parseJsonPayload(rawContent: string): Record<string, unknown> | null {
   const trimmed = rawContent.trim();
   const unfenced = trimmed
@@ -783,13 +896,14 @@ Strict rules (CRITICAL):
 }`;
 
 const COACH_CHAT_SYSTEM_PROMPT = `You are a patient, concrete, beginner-friendly personal chess coach chatting with the player about their FULL GAME (from move 1 to the end) as well as the specific turn they are currently viewing on the board.
-Strict grounding & teaching rules:
-1. You have BOTH the FULL ANNOTATED GAME (every move, rating, and eval swing) AND the VERIFIED BOARD FACT SHEET for the currently viewed turn.
-2. Treat the Verified Board Fact Sheet and the Full Annotated Game as absolute truth. NEVER invent moves, pieces, or squares that do not exist in the data.
-3. Answer whatever the student asks directly—whether it is about the whole game ("Where did I lose control?", "How was my opening?", "What mistakes did I repeat in this game?") OR about the exact turn currently on the board ("What do I do here?", "Nothing is happening—how do I build up safely?").
-4. Reference GothamChess's Slowrun lessons when relevant (citing the episode number & principle naturally) and explain chess mechanics step-by-step in plain English (never vague advice like "play better" or "be careful").
-5. Keep your answer focused, concrete, and readable (2-5 short paragraphs or bullet points, ~70-200 words).
-6. Respond ONLY with a valid JSON object matching this exact format:
+Strict grounding & teaching rules (CRITICAL):
+1. You have the FULL ANNOTATED GAME, the VERIFIED BOARD FACT SHEET + VERIFIED LEGAL MOVES **BEFORE** the viewed move (for answering "what could I have done instead?"), AND the VERIFIED BOARD FACT SHEET + VERIFIED LEGAL MOVES **AFTER** the viewed move (for answering "what do I do next?").
+2. NEVER mix up the BEFORE and AFTER positions! Check which square a piece sits on BEFORE the move vs AFTER the move.
+3. NEVER invent or suggest ANY chess move that is not in the VERIFIED LEGAL MOVES list! If you want to suggest an escape square or alternative move, pick ONLY from the exact legal moves listed for that piece.
+4. Answer whatever the student asks directly—whether it is about the whole game ("Where did I lose control?", "How was my opening?") OR about the exact turn currently on the board ("What could I have done?", "What do I do here?").
+5. Reference GothamChess's Slowrun lessons when relevant (citing the episode number & principle naturally) and explain chess mechanics step-by-step in plain English (never vague advice like "play better" or "be careful").
+6. Keep your answer focused, concrete, and readable (2-4 short paragraphs or bullet points, ~70-180 words).
+7. Respond ONLY with a valid JSON object matching this exact format:
 {"answer": "Your grounded, concrete coaching response."}`;
 
 interface CoachBoardAnnotation {
@@ -1073,13 +1187,22 @@ export function aiCommentaryPlugin(): Plugin {
             rating !== 'best' && typeof parsed.betterMove === 'string'
               ? parsed.betterMove.trim()
               : '';
-          const hallucinations = findHallucinations(
-            `${parsed.why} ${betterText}`,
-            beforeFen,
-            afterFen,
-            betterLineSan,
-            refutationLineSan,
-          );
+          const hallucinations = [
+            ...findHallucinations(
+              `${parsed.why} ${betterText}`,
+              beforeFen,
+              afterFen,
+              betterLineSan,
+              refutationLineSan,
+            ),
+            ...findIllegalMoveMentions(
+              `${parsed.why} ${betterText}`,
+              beforeFen,
+              afterFen,
+              betterLineSan,
+              refutationLineSan,
+            ),
+          ];
 
           if (hallucinations.length > 0) {
             console.warn(
@@ -1428,8 +1551,37 @@ export function aiCommentaryPlugin(): Plugin {
             ? body.bestLineSan.trim()
             : bestMoveSan;
 
+        const beforeFen =
+          typeof body.beforeFen === 'string' && body.beforeFen.trim()
+            ? body.beforeFen.trim()
+            : null;
+        const playedUci =
+          typeof body.playedUci === 'string' && body.playedUci.trim()
+            ? body.playedUci.trim()
+            : null;
+        const playedFromSq = playedUci && playedUci.length >= 4 ? playedUci.slice(0, 2) : null;
+        const betterMoveBeforeSan =
+          typeof body.betterMoveBeforeSan === 'string' && body.betterMoveBeforeSan.trim()
+            ? body.betterMoveBeforeSan.trim()
+            : null;
+        const betterLineBeforeSan =
+          typeof body.betterLineBeforeSan === 'string' && body.betterLineBeforeSan.trim()
+            ? body.betterLineBeforeSan.trim()
+            : betterMoveBeforeSan;
+
         const boardFact = describeBoardPieces(fen);
+        const afterLegalMoves = describeLegalMoves(fen);
         const annotatedBest = annotateSanLine(fen, bestLineSan);
+        const beforeBoardFact = beforeFen ? describeBoardPieces(beforeFen) : null;
+        const beforeMoveFact =
+          beforeFen && playedUci ? describeMoveFact(beforeFen, playedUci) : null;
+        const beforeLegalMoves = beforeFen
+          ? describeLegalMoves(beforeFen, playedFromSq)
+          : null;
+        const annotatedBetterBefore =
+          beforeFen && betterLineBeforeSan
+            ? annotateSanLine(beforeFen, betterLineBeforeSan)
+            : null;
         const priorTurns = Array.isArray(body.history)
           ? body.history
               .filter(
@@ -1475,11 +1627,27 @@ export function aiCommentaryPlugin(): Plugin {
             : body.recentMovesSan
               ? `Recent moves leading here: ${body.recentMovesSan}`
               : null,
+          beforeBoardFact
+            ? `\n=== VERIFIED BOARD BEFORE ${moveContextLabel} (use this for "what could I have done instead?") ===\n${beforeBoardFact}`
+            : null,
+          beforeMoveFact ? `\nExact move just played:\n${beforeMoveFact}` : null,
+          beforeLegalMoves
+            ? `\nVERIFIED LEGAL MOVES BEFORE ${moveContextLabel} (ONLY suggest alternatives from this list!):\n${beforeLegalMoves}`
+            : null,
+          betterMoveBeforeSan
+            ? `Stockfish best alternative BEFORE ${moveContextLabel}: ${betterMoveBeforeSan}`
+            : null,
+          annotatedBetterBefore
+            ? `Stockfish best alternative line BEFORE ${moveContextLabel}:\n${annotatedBetterBefore}`
+            : null,
           '',
-          '=== VERIFIED BOARD FACT SHEET (CURRENTLY VIEWED TURN) ===',
+          `=== VERIFIED BOARD AFTER ${moveContextLabel} (CURRENTLY ON SCREEN, ${sideToMove} to move next) ===`,
           boardFact,
-          bestMoveSan ? `Stockfish top move for ${sideToMove} here: ${bestMoveSan}` : null,
-          annotatedBest ? `Stockfish short continuation here:\n${annotatedBest}` : null,
+          afterLegalMoves
+            ? `\nVERIFIED LEGAL MOVES FOR ${sideToMove.toUpperCase()} NOW:\n${afterLegalMoves}`
+            : null,
+          bestMoveSan ? `Stockfish top move for ${sideToMove} now: ${bestMoveSan}` : null,
+          annotatedBest ? `Stockfish short continuation now:\n${annotatedBest}` : null,
           '',
           '=== GOTHAMCHESS SLOWRUN LESSONS (EPISODES 1-10) ===',
           formatLessonsForPrompt(),
@@ -1500,15 +1668,29 @@ export function aiCommentaryPlugin(): Plugin {
         });
 
         if (parsed && typeof parsed.answer === 'string' && parsed.answer.trim()) {
-          const hallucinations = findHallucinations(
-            parsed.answer,
-            fen,
-            fen,
-            bestLineSan,
-            null,
-          );
+          const checkBefore = beforeFen ?? fen;
+          const hallucinations = [
+            ...findHallucinations(
+              parsed.answer,
+              checkBefore,
+              fen,
+              betterLineBeforeSan ?? bestLineSan,
+              bestLineSan,
+            ),
+            ...findIllegalMoveMentions(
+              parsed.answer,
+              checkBefore,
+              fen,
+              betterLineBeforeSan,
+              bestLineSan,
+              typeof body.fullGameAnnotated === 'string' ? body.fullGameAnnotated : '',
+            ),
+          ];
           if (hallucinations.length > 0) {
-            const retryPrompt = `${userPrompt}\n\n=== CORRECTION REQUIRED ===\nYour draft contained factual square/piece errors:\n- ${hallucinations.join('\n- ')}\nRewrite strictly obeying the VERIFIED BOARD FACT SHEET.`;
+            console.warn(
+              `[ai-coach-chat] Hallucination/illegal move detected, retrying: ${hallucinations.join(' | ')}`,
+            );
+            const retryPrompt = `${userPrompt}\n\n=== CORRECTION REQUIRED ===\nYour draft contained factual board or illegal-move errors:\n- ${hallucinations.join('\n- ')}\nRewrite strictly obeying the VERIFIED BOARD FACT SHEETS and VERIFIED LEGAL MOVES lists. NEVER suggest any move not present in VERIFIED LEGAL MOVES.`;
             const retried = await callDeepSeekJson({
               apiKey,
               model,

@@ -12,6 +12,7 @@ import {
   type AiCoachModel,
   type CoachChatTurn,
 } from '../analysis/aiCommentary';
+import { uciMoveToSan, uciPvToSan } from '../analysis/chessHelpers';
 import { formatEval } from '../analysis/classify';
 import type {
   MoveClassification,
@@ -199,10 +200,25 @@ export function CoachChatPanel({
     abortRef.current = controller;
 
     const fullGameAnnotated = buildFullGameAnnotated(plies, analyses, classifications);
+    const beforeFen = ply > 0 ? plies[ply - 1]?.fen ?? null : null;
+    const playedUci = ply > 0 ? plies[ply]?.uci ?? null : null;
+    const beforeAnalysis = ply > 0 ? analyses?.[ply - 1] : undefined;
+    const betterMoveBeforeSan =
+      beforeFen && beforeAnalysis?.bestMove
+        ? uciMoveToSan(beforeFen, beforeAnalysis.bestMove)
+        : null;
+    const betterLineBeforeSan =
+      beforeFen && beforeAnalysis?.pv?.length
+        ? uciPvToSan(beforeFen, beforeAnalysis.pv, 6)
+        : betterMoveBeforeSan;
 
     const answer = await askCoachChat({
       model: aiModel,
       fen,
+      beforeFen,
+      playedUci,
+      betterMoveBeforeSan,
+      betterLineBeforeSan,
       ply,
       moveNumber,
       lastMoveSan,

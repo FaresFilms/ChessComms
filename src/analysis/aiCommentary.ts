@@ -325,6 +325,10 @@ export async function fetchAiGameReview(params: {
 export async function askCoachChat(params: {
   model: AiCoachModel;
   fen: string;
+  beforeFen?: string | null;
+  playedUci?: string | null;
+  betterMoveBeforeSan?: string | null;
+  betterLineBeforeSan?: string | null;
   ply: number;
   moveNumber: number;
   lastMoveSan: string | null;
